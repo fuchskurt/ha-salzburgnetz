@@ -30,6 +30,11 @@ def parse_caps(value: object) -> Caps:
     return caps
 
 
+def caps_as_dict(caps: Caps) -> dict[str, dict[str, float]]:
+    """The reverse of parse_caps, for storage, options and attributes."""
+    return {str(year): {"kwh": kwh, "rabatt": discount} for year, (kwh, discount) in caps.items()}
+
+
 def cap_usage(
     hours: dict[int, float], limit: float, year: int, tz: tzinfo
 ) -> tuple[float, int | None]:
@@ -45,18 +50,22 @@ def cap_usage(
     return round(used, 3), reached
 
 
-def price_factor(unit: object) -> float | None:
+def price_factor(unit: object, currency: str = "EUR") -> float | None:
     """Factor from a sensor's unit to currency per kWh, or None if it isn't a price.
 
-    'EUR/kWh' -> 1, 'ct/kWh' -> 0.01, 'EUR/MWh' -> 0.001; no unit counts as EUR/kWh.
+    'EUR/kWh' -> 1, 'ct/kWh' -> 0.01, 'EUR/MWh' -> 0.001; no unit, or only
+    a currency ('EUR', '€', 'ct'), counts as per kWh.
     """
     if unit in (None, ""):
         return 1.0
-    money, _, energy = str(unit).lower().replace(" ", "").partition("/")
+    cents = ("ct", "c", "cent", "cents", "¢")
+    money, slash, energy = str(unit).lower().replace(" ", "").partition("/")
+    if not slash and money in (*cents, "eur", "€", currency.lower()):
+        energy = "kwh"
     per_kwh = {"kwh": 1.0, "mwh": 0.001, "wh": 1000.0}.get(energy)
     if not money or per_kwh is None:
         return None
-    return per_kwh * (0.01 if money in ("ct", "c", "cent", "cents", "¢") else 1.0)
+    return per_kwh * (0.01 if money in cents else 1.0)
 
 
 def valid_from_timestamp(valid_from: object, fallback: float, tz: tzinfo) -> float:
@@ -116,6 +125,7 @@ def cost_rows(
     used: dict[int, float] = {}
     total = 0.0
     rows: list[tuple[int, float, float]] = []
+    current = -1  # index of the price that applies, moves along with the hours
     for hour in sorted(hours):
         discount = 0.0
         if caps:
@@ -125,9 +135,11 @@ def cost_rows(
                 before = used.get(year, 0.0)
                 used[year] = before + hours[hour]
                 discount = min(hours[hour], max(0.0, limit - before)) * per_kwh
-        price = price_at(timeline, hour)
-        if price is None:
+        while current + 1 < len(timeline) and timeline[current + 1][0] <= hour:
+            current += 1
+        if current < 0:
             continue
+        price = timeline[current][1]
         cost = hours[hour] * price - discount
         total += cost
         if hour >= from_hour:

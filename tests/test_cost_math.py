@@ -46,7 +46,7 @@ def test_timeline_and_cost_rows():
     ("unit", "factor"),
     [
         (None, 1), ("EUR/kWh", 1), ("€/kWh", 1), ("ct/kWh", 0.01), ("Cent / kWh", 0.01),
-        ("EUR/MWh", 0.001), ("kWh", None), ("EUR", None), ("°C", None),
+        ("EUR/MWh", 0.001), ("kWh", None), ("EUR", 1), ("ct", 0.01), ("°C", None),
     ],
 )  # fmt: skip
 def test_price_factor(unit, factor):

@@ -83,7 +83,8 @@
       "price_twice": "Enter either a price or a price sensor, not both.",
       "price_from_missing": "Enter the date from which the price applies.",
       "cap_incomplete": "For a price cap, enter both the kWh and the discount.",
-      "discount_too_high": "The discount can't be higher than the price."
+      "discount_too_high": "The discount can't be higher than the price.",
+      "reset_needs_date": "Recalculating needs a price with a start date: type in a price, or choose a sensor with a valid_from attribute."
     }
   }
 }

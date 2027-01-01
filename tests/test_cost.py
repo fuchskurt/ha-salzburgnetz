@@ -22,7 +22,7 @@ async def test_cost_import(recorder_mock, enable_custom_integrations, hass, hass
     calls = []
     with patch("custom_components.salzburgnetz.sync.async_add_external_statistics", side_effect=lambda h, m, r: calls.append((m, r))):
         assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
         cost = [c for c in calls if c[0]["statistic_id"] == "salzburgnetz:cost_2197186"]
         assert cost, calls
         meta, rows = cost[-1]
@@ -32,14 +32,14 @@ async def test_cost_import(recorder_mock, enable_custom_integrations, hass, hass
         # price change applies from its valid_from, costs rewritten from there
         calls.clear()
         hass.states.async_set("sensor.price", "0.5", {"valid_from": "2026-09-01T01:00:00", "unit_of_measurement": "EUR/kWh"})
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
         cost = [c for c in calls if c[0]["statistic_id"] == "salzburgnetz:cost_2197186"]
         meta, rows = cost[-1]
         assert len(rows) == 1 and round(rows[0]["state"], 4) == 0.25 and round(rows[0]["sum"], 4) == 1.0852
         # unavailable keeps prices
         calls.clear()
         hass.states.async_set("sensor.price", "unavailable")
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
         assert not calls
         # options flow
         result = await hass.config_entries.options.async_init(entry.entry_id)

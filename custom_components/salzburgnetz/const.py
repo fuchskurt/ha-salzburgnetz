@@ -41,6 +41,8 @@ BACKFILL_CHUNKS_PER_DAY = 1
 GAP_TRIES = 3
 # The limit is a daily one, so never wait longer than this.
 MAX_BLOCK_HOURS = 24
+# ... and never ask again sooner than this.
+MIN_BLOCK_HOURS = 1
 # Data normally arrives a day late; older than this is worth a hint in the status.
 STALE_DAYS = 4
 

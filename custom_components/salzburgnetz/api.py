@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from .const import API_BASE, MAX_BLOCK_HOURS, OBIS_CONSUMPTION, OBIS_FEED_IN
+from .const import API_BASE, MAX_BLOCK_HOURS, MIN_BLOCK_HOURS, OBIS_CONSUMPTION, OBIS_FEED_IN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -21,6 +21,10 @@ LOCAL_TZ = ZoneInfo("Europe/Vienna")
 
 class SalzburgNetzError(Exception):
     """Generic API error."""
+
+
+class SalzburgNetzHttpError(SalzburgNetzError):
+    """The server answered this request with an error."""
 
 
 class SalzburgNetzAuthError(SalzburgNetzError):
@@ -71,7 +75,7 @@ class SalzburgNetzApi:
                     raise SalzburgNetzRateLimited(_retry_after(resp.headers))
                 if resp.status >= 400:
                     text = (await resp.text(errors="replace"))[:200]
-                    raise SalzburgNetzError(f"HTTP {resp.status}: {text}")
+                    raise SalzburgNetzHttpError(f"HTTP {resp.status}: {text}")
                 return await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError) as err:
             raise SalzburgNetzError(str(err) or type(err).__name__) from err
@@ -87,7 +91,7 @@ def _retry_after(headers: Any) -> timedelta:
             match = re.search(r"\d+(?:[.,]\d+)?", str(value))
             if match:
                 hours = float(match.group().replace(",", "."))
-                return timedelta(hours=min(hours, MAX_BLOCK_HOURS))
+                return timedelta(hours=max(MIN_BLOCK_HOURS, min(hours, MAX_BLOCK_HOURS)))
     return timedelta(hours=MAX_BLOCK_HOURS)
 
 

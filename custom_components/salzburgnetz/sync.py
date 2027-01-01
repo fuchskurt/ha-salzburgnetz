@@ -35,6 +35,7 @@ from .api import (
     SalzburgNetzApi,
     SalzburgNetzAuthError,
     SalzburgNetzError,
+    SalzburgNetzHttpError,
     SalzburgNetzRateLimited,
     parse_profile,
 )
@@ -43,6 +44,7 @@ from .cost import (
     Timeline,
     add_price,
     cap_usage,
+    caps_as_dict,
     cost_rows,
     parse_caps,
     price_at,
@@ -124,6 +126,7 @@ class SalzburgNetzSync:
         self._unsubs: list = []
         self._unsub_catch_up: CALLBACK_TYPE | None = None
         self._stopped = False
+        self._request_refused = False
         self.price_entity: str | None = entry.options.get(CONF_PRICE_ENTITY) or None
         self.prices: Timeline = []
         self.price_problem: str | None = None
@@ -153,6 +156,7 @@ class SalzburgNetzSync:
         )
         self._apply_price_reset()
         if self.price_entity:
+            self._forget_typed_price()
             self._unsubs.append(
                 async_track_state_change_event(
                     self.hass, [self.price_entity], self._price_event
@@ -225,8 +229,13 @@ class SalzburgNetzSync:
     @callback
     def _catch_up(self, now: datetime) -> None:
         self._unsub_catch_up = None
-        if self._due_now():
+        if self._due_now() or self._extra_pending():
             self._start_sync(now)
+
+    def _extra_pending(self) -> bool:
+        """Today's recent days arrived, but the limit stopped the second request."""
+        today = dt_util.now(LOCAL_TZ).date().isoformat()
+        return self.state.get("extra_pending") == today == self.state.get("last_sync")
 
     @callback
     def _start_sync(self, _now: datetime) -> None:
@@ -267,6 +276,10 @@ class SalzburgNetzSync:
         first_run = not self.state.get("last_sync")
         oldest_allowed = today - timedelta(days=HISTORY_DAYS - 1)
 
+        if self._extra_pending():
+            await self._sync_extra(oldest_allowed, today)
+            return
+
         # Recent window. On the very first run take a whole chunk, so history starts right away.
         start = today - timedelta(days=(CHUNK_DAYS if first_run else RECENT_DAYS) - 1)
         received = await self._fetch(start, today)
@@ -281,34 +294,53 @@ class SalzburgNetzSync:
             self.state["backfill_before"] = start.isoformat()
             return
 
+        await self._sync_extra(oldest_allowed, today)
+
+    async def _sync_extra(self, oldest_allowed: date, today: date) -> None:
+        """Holes left by an outage and older history, in turns while both are open."""
+        self.state["extra_pending"] = today.isoformat()
+        recent = today - timedelta(days=RECENT_DAYS - 1)
         for _ in range(BACKFILL_CHUNKS_PER_DAY):
-            # Holes left by an outage first, then older history.
-            if missing := self._missing_days(oldest_allowed, start - timedelta(days=1)):
+            missing = self._missing_days(oldest_allowed, recent - timedelta(days=1))
+            history_open = self._backfill_before(today) > oldest_allowed
+            if missing and not (history_open and self.state.get("last_extra") == "gap"):
+                self.state["last_extra"] = "gap"
                 done = await self._fetch_gap(missing)
             else:
+                self.state["last_extra"] = "history"
                 done = await self._fetch_older(oldest_allowed, today)
             if not done:
                 break
+        if self._blocked_until() is None:
+            self.state.pop("extra_pending", None)
 
     async def _fetch_gap(self, missing: list[date]) -> bool:
         """Request the oldest missing days again. False if the request failed."""
         last = missing[0] + timedelta(days=CHUNK_DAYS - 1)
         wanted = [day for day in missing if day <= last]
-        if await self._fetch(wanted[0], wanted[-1]) is None:
+        failed = await self._fetch(wanted[0], wanted[-1]) is None
+        if failed and not self._request_refused:
             return False
         tries = self.state.setdefault("gap_tries", {})
         still_missing = set(self._missing_days(wanted[0], wanted[-1]))
+        # Days after the newest data aren't missing, they just haven't been delivered yet.
+        until = self.data_until()
+        delivered = until.astimezone(LOCAL_TZ).date() if until else wanted[0]
         for day in wanted:
+            if day >= delivered:
+                continue
             if day in still_missing:
                 tries[day.isoformat()] = tries.get(day.isoformat(), 0) + 1
             else:
                 tries.pop(day.isoformat(), None)
-        return True
+        return not failed
+
+    def _backfill_before(self, today: date) -> date:
+        return date.fromisoformat(self.state.get("backfill_before", today.isoformat()))
 
     async def _fetch_older(self, oldest_allowed: date, today: date) -> bool:
         """Request the next older piece of history. False if done or failed."""
-        before = date.fromisoformat(self.state.get("backfill_before", today.isoformat()))
-        end = before - timedelta(days=1)
+        end = self._backfill_before(today) - timedelta(days=1)
         if end < oldest_allowed:
             self.state["backfill_done"] = True
             return False
@@ -324,6 +356,7 @@ class SalzburgNetzSync:
 
     async def _fetch(self, start: date, end: date) -> int | None:
         """Fetch one range and store it. Returns hours received, or None on error."""
+        self._request_refused = False
         _LOGGER.debug("Fetching Salzburg Netz profile %s..%s", start, end)
         try:
             payload = await self.api.async_get_profile(start, end)
@@ -339,6 +372,7 @@ class SalzburgNetzSync:
             self.entry.async_start_reauth(self.hass)
             return None
         except SalzburgNetzError as err:
+            self._request_refused = isinstance(err, SalzburgNetzHttpError)
             self._set_error(f"request failed: {err}")
             return None
 
@@ -402,7 +436,7 @@ class SalzburgNetzSync:
         if not reset or reset == self.state.get("price_reset"):
             return
         self.state["price_reset"] = reset
-        self.state.pop("typed_price", None)
+        self._forget_typed_price()
         self.prices = []
         self._clear_cost()
 
@@ -410,17 +444,28 @@ class SalzburgNetzSync:
     def _apply_typed_price(self) -> None:
         """Bring the price typed into the dialog into the timeline."""
         if (cents := self.entry.options.get(CONF_PRICE)) is None:
+            self._forget_typed_price()
             return
         price = cents / 100
         start = valid_from_timestamp(
             self.entry.options.get(CONF_PRICE_FROM), self._now_hour(), LOCAL_TZ
         )
-        old = self.state.get("typed_price") or (self.prices[-1] if self.prices else None)
-        if old and old[1] == price and old[0] != start:
-            # Same price, other date: the date was corrected, it isn't a new price.
-            self.prices = [p for p in self.prices if p != old]
+        old = self.state.get("typed_price")
+        if old == [start, price]:
+            return
+        if old and old[1] == price:
+            # Same price, other date: the date was corrected, it isn't a new price. Go
+            # back to the prices before it, because a date too early replaced some.
+            self.prices = self.state.get("prices_before_typed", [])
+        self.state["prices_before_typed"] = [p for p in self.prices if p != [start, price]]
         self.prices, _ = add_price(self.prices, start, price)
         self.state["typed_price"] = [start, price]
+
+    @callback
+    def _forget_typed_price(self) -> None:
+        """The prices so far are final; the next typed price is a new one."""
+        self.state.pop("typed_price", None)
+        self.state.pop("prices_before_typed", None)
 
     @callback
     def _clear_cost(self) -> None:
@@ -434,6 +479,8 @@ class SalzburgNetzSync:
         """
         ids = {statistic_id(self.zp, kind) for kind in [*KINDS, COST]}
         try:
+            # Queued writes and deletions must be finished, or we compare with old rows.
+            await get_instance(self.hass).async_block_till_done()
             stored = await get_instance(self.hass).async_add_executor_job(
                 statistics_during_period,
                 self.hass,
@@ -446,6 +493,7 @@ class SalzburgNetzSync:
             )
         except Exception:  # noqa: BLE001 - only a check, the daily sync still works
             _LOGGER.exception("Could not read the imported statistics")
+            self._push_cost(0)
             return
         if self._stopped:
             return
@@ -504,7 +552,7 @@ class SalzburgNetzSync:
         except ValueError:
             return  # unavailable / unknown: keep the prices we have
         unit = state.attributes.get("unit_of_measurement")
-        factor = price_factor(unit)
+        factor = price_factor(unit, self.hass.config.currency)
         price = round(value * factor, 8) if factor is not None else math.nan
         # Hourly tariffs can be negative. "not <=" also catches NaN.
         if not abs(price) <= MAX_PRICE:
@@ -514,10 +562,12 @@ class SalzburgNetzSync:
                 self.price_problem,
                 self.price_entity,
             )
+            self._update_status()
             async_dispatcher_send(self.hass, SIGNAL_UPDATED.format(self.entry.entry_id))
             return
         if self.price_problem:
             self.price_problem = None
+            self._update_status()
             async_dispatcher_send(self.hass, SIGNAL_UPDATED.format(self.entry.entry_id))
         start = valid_from_timestamp(
             state.attributes.get("valid_from"), self._now_hour(), LOCAL_TZ
@@ -573,6 +623,8 @@ class SalzburgNetzSync:
             )
         elif dt_util.utcnow() - until > timedelta(days=STALE_DAYS):
             self.status = f"no new data since {until.astimezone(LOCAL_TZ):%d.%m.%Y}"
+        elif self.price_problem:
+            self.status = f"price ignored, check the sensor's unit: {self.price_problem}"
         else:
             self.status = "ok"
 
@@ -585,18 +637,21 @@ class SalzburgNetzSync:
                 },
                 "state": self.state,
                 "prices": self.prices,
-                "caps": {
-                    str(year): {"kwh": kwh, "rabatt": discount}
-                    for year, (kwh, discount) in self._sensor_caps.items()
-                },
+                "caps": caps_as_dict(self._sensor_caps),
             }
         )
 
     # --- values for the sensors ------------------------------------------
 
-    def _hours_per_day(self) -> dict[date, list[float]]:
+    @property
+    def _main_hours(self) -> dict[int, float]:
+        """Consumption, or feed-in for a metering point that only feeds in."""
+        return self.hours["consumption"] or self.hours["feed_in"]
+
+    @staticmethod
+    def _hours_per_day(hours: dict[int, float]) -> dict[date, list[float]]:
         days: dict[date, list[float]] = {}
-        for hour, value in self.hours["consumption"].items():
+        for hour, value in hours.items():
             day = datetime.fromtimestamp(hour, LOCAL_TZ).date()
             days.setdefault(day, []).append(value)
         return days
@@ -612,7 +667,7 @@ class SalzburgNetzSync:
         """Incomplete days within our history that are still worth requesting."""
         if (history := self.history_from()) is None:
             return []
-        days = self._hours_per_day()
+        days = self._hours_per_day(self._main_hours)
         tries = self.state.get("gap_tries", {})
         missing = []
         day = max(first, history)
@@ -627,7 +682,7 @@ class SalzburgNetzSync:
 
     def last_full_day(self) -> tuple[date, float] | None:
         """Most recent local day with all its hours present."""
-        days = self._hours_per_day()
+        days = self._hours_per_day(self.hours["consumption"])
         for day in sorted(days, reverse=True):
             if len(days[day]) >= self._day_length(day):
                 return day, round(sum(days[day]), 3)
@@ -646,10 +701,7 @@ class SalzburgNetzSync:
             ATTR_BASE_PRICE: base,
             "im_deckel": bool(discount),
             "valid_from": datetime.fromtimestamp(since, LOCAL_TZ).isoformat(),
-            "deckel": {
-                str(year): {"kwh": kwh, "rabatt": rabatt}
-                for year, (kwh, rabatt) in self.caps.items()
-            },
+            "deckel": caps_as_dict(self.caps),
         }
 
     def cap_status(self) -> dict[str, Any] | None:
@@ -669,11 +721,11 @@ class SalzburgNetzSync:
         }
 
     def data_until(self) -> datetime | None:
-        if not self.hours["consumption"]:
+        if not self._main_hours:
             return None
-        return datetime.fromtimestamp(max(self.hours["consumption"]) + 3600, timezone.utc)
+        return datetime.fromtimestamp(max(self._main_hours) + 3600, timezone.utc)
 
     def history_from(self) -> date | None:
-        if not self.hours["consumption"]:
+        if not self._main_hours:
             return None
-        return datetime.fromtimestamp(min(self.hours["consumption"]), LOCAL_TZ).date()
+        return datetime.fromtimestamp(min(self._main_hours), LOCAL_TZ).date()

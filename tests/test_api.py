@@ -49,7 +49,7 @@ async def test_errors(hass, aioclient_mock, response, error, text):
 
 @pytest.mark.parametrize(
     ("headers", "hours"),
-    [({}, 24), ({"Retry-After": "3"}, 3), ({"Retry--After": "1,5"}, 1.5),
+    [({}, 24), ({"Retry-After": "3"}, 3), ({"Retry-After": "0"}, 1), ({"Retry--After": "1,5"}, 1.5),
      ({"Retry-After": "3600"}, 24), ({"Retry-After": "9" * 20}, 24)],
 )  # fmt: skip
 async def test_rate_limit(hass, aioclient_mock, headers, hours):

@@ -5,7 +5,7 @@ This integration brings the 15-minute values from your Salzburg Netz smart meter
 - Once a day at 11:40 it downloads the last 14 days. Salzburg Netz updates the data once a day, and it is mostly complete by 10–12h.
 - It then fills in older history, one 90-day piece per day, back to the 3 years the API offers. Days missing after a longer outage are fetched the same way first. Expect about 12 days until the history is complete.
 - The 15-minute values are added up per hour, which is the level the Energy dashboard stores.
-- It makes at most 2 requests a day, so it stays well inside the API's small daily limit. If Salzburg Netz still says "too many requests", it waits as long as the API asks (at most 24 hours), then tries once more.
+- It makes at most 2 requests a day, so it stays well inside the API's small daily limit. If Salzburg Netz still says "too many requests", it waits as long as the API asks (1 to 24 hours), then tries again.
 - The data arrives a day late. For live power you need a reader on the meter's customer port.
 
 ## What you need
@@ -61,7 +61,7 @@ When your price changes, enter the new price with its new start date. Hours befo
 The price cap counts your consumption from 1 January and applies the discount until the kWh are used up. For a new year, open **Configure** again and enter that year; earlier years are kept. Years without an entry get the normal price.
 
 How the price of a sensor is applied:
-- The unit can be per kWh or per MWh, in euros or cents (`EUR/kWh`, `ct/kWh`, `EUR/MWh`). Without a unit it counts as euros per kWh. Prices that can't be right (more than 5 per kWh, or an unknown unit) are ignored and shown as `price_problem` on the Sync status sensor. Negative prices are fine.
+- The unit can be per kWh or per MWh, in euros or cents (`EUR/kWh`, `ct/kWh`, `EUR/MWh`). Without a unit, or with only `EUR`, it counts as euros per kWh. Prices that can't be right (more than 5 per kWh, or an unknown unit) are ignored, and the Sync status says so. Negative prices are fine.
 - If the price sensor has a `valid_from` attribute (a date like `2026-09-01`), the price counts from the start of that day, also for hours already imported. When a new price arrives with a later `valid_from`, the earlier price stays for the hours before it.
 - Without `valid_from`, a new price counts from the hour it changes.
 - Hours before the first known price get no cost. If the price sensor is unavailable, the last known prices are kept.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import math
 import re
 from typing import Any
 
@@ -10,6 +11,7 @@ import voluptuous as vol
 
 from homeassistant.config_entries import (
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlowWithReload,
@@ -31,6 +33,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.util import dt as dt_util
 
 from .api import LOCAL_TZ
+from .cost import caps_as_dict, valid_from_timestamp
 from .const import (
     CONF_API_KEY,
     CONF_CAP_DISCOUNT,
@@ -168,10 +171,23 @@ def _number(maximum: float, step: float, unit: str | None = None) -> NumberSelec
 class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
     """Electricity price (typed in or from a sensor) and yearly price cap."""
 
+    def _price_has_date(self, user_input: dict[str, Any]) -> bool:
+        """Whether the price says from when it applies, so old costs can be recalculated."""
+        if user_input.get(CONF_PRICE) is not None:
+            return True
+        state = self.hass.states.get(user_input.get(CONF_PRICE_ENTITY) or "")
+        valid_from = state.attributes.get("valid_from") if state else None
+        return valid_from_timestamp(valid_from, math.nan, LOCAL_TZ) > 0
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         options = self.config_entry.options
+        active_caps = (
+            caps_as_dict(self.config_entry.runtime_data.caps)
+            if self.config_entry.state is ConfigEntryState.LOADED
+            else dict(options.get(CONF_CAPS, {}))
+        )
         # Its own sensors can't be the source of its price; those of another meter can.
         own_entities = [
             entity.entity_id
@@ -188,6 +204,8 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
                 errors["base"] = "price_twice"
             elif price is not None and not user_input.get(CONF_PRICE_FROM):
                 errors[CONF_PRICE_FROM] = "price_from_missing"
+            elif user_input.get(CONF_PRICE_RESET) and not self._price_has_date(user_input):
+                errors[CONF_PRICE_RESET] = "reset_needs_date"
             elif bool(kwh) != bool(discount):
                 errors["base"] = "cap_incomplete"
             elif discount and price is not None and discount > price:
@@ -195,6 +213,9 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
             else:
                 # Other years stay, so a new cap doesn't change costs already imported.
                 caps = dict(options.get(CONF_CAPS, {}))
+                old_sensor = options.get(CONF_PRICE_ENTITY)
+                if old_sensor and old_sensor != user_input.get(CONF_PRICE_ENTITY):
+                    caps = active_caps  # keep the caps that came from that sensor
                 year = str(int(user_input[CONF_CAP_YEAR]))
                 caps.pop(year, None)
                 if kwh and discount:
@@ -220,7 +241,7 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
                 CONF_PRICE_ENTITY: options.get(CONF_PRICE_ENTITY) or None,
                 CONF_CAP_YEAR: year,
             }
-            if cap := options.get(CONF_CAPS, {}).get(str(year)):
+            if cap := active_caps.get(str(year)):
                 suggested[CONF_CAP_KWH] = cap["kwh"]
                 suggested[CONF_CAP_DISCOUNT] = round(cap["rabatt"] * 100, 4)
         schema = vol.Schema(

@@ -18,6 +18,7 @@ from custom_components.salzburgnetz.api import (
     SalzburgNetzApi,
     SalzburgNetzAuthError,
     SalzburgNetzError,
+    SalzburgNetzHttpError,
     SalzburgNetzRateLimited,
 )
 from homeassistant.components.recorder import get_instance
@@ -42,6 +43,9 @@ class FakeApi:
         self.first_day = date(2000, 1, 1)
         self.empty = None
         self.hold = None
+        self.obis = "1-1:1.9.0"
+        self.holes = lambda day: False
+        self.refuse = None
 
     async def get(self, _api, start, end):
         now = dt_util.now(LOCAL_TZ)
@@ -50,6 +54,8 @@ class FakeApi:
         if self.hold:
             await self.hold.wait()
         if error := self.fail.get(now.date()):
+            raise error
+        if self.refuse and (error := self.refuse(start, end)):
             raise error
         if self.empty and self.empty(start, end):
             return []
@@ -61,11 +67,13 @@ class FakeApi:
             stop = datetime.combine(
                 day + timedelta(days=1), datetime.min.time(), LOCAL_TZ
             ).timestamp()
+            if self.holes(day):
+                t += 3600
             while t < stop:
                 local = datetime.fromtimestamp(t, LOCAL_TZ)
                 offset = local.utcoffset() // timedelta(hours=1)
                 rows.append(
-                    {"Datum": f"{day:%d.%m.%Y}", "Uhrzeit": f"{local:%H:%M}", "UTC": f"+{offset}", "Wert": "1"}
+                    {"Datum": f"{day:%d.%m.%Y}", "Uhrzeit": f"{local:%H:%M}", "UTC": f"+{offset}", "Wert": "1", "OBIS": self.obis}
                 )
                 t += 3600
             day += timedelta(days=1)
@@ -410,3 +418,112 @@ async def test_setup_form_has_neutral_name(recorder_mock, hass, entry):
         {"api_key": "x" * 20, "gpnr": "12345678", "zp": ZP[:-1] + "7"},
     )
     assert result["title"] == "Salzburg Netz"
+
+
+N = pytest.mark.usefixtures("no_statistics")
+
+
+@N
+async def test_late_delivery_is_not_given_up(recorder_mock, hass, freezer, entry, api):
+    """Nothing new for five weeks, then everything at once."""
+    await start(hass, freezer)
+    for i in range(36):
+        day = date(2026, 3, 2) + timedelta(days=i)
+        api.delay_days = 1 + i
+        await days(hass, freezer, day, day)
+    api.delay_days = 1
+    await days(hass, freezer, date(2026, 4, 7), date(2026, 4, 12))
+    assert missing(entry, date(2026, 4, 11)) == []
+
+
+@N
+async def test_history_arrives_despite_regular_holes(recorder_mock, hass, freezer, entry, api):
+    api.holes = lambda day: day.toordinal() % 3 == 0
+    await start(hass, freezer)
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 4, 5))
+    assert entry.runtime_data.state["backfill_done"]
+    assert all(len(api.on(date(2026, 3, d))) <= 2 for d in range(2, 32))
+
+
+@N
+async def test_refused_gap_is_given_up(recorder_mock, hass, freezer, entry, api):
+    hole = date(2026, 1, 10)
+    api.holes = lambda day: day == hole
+    await start(hass, freezer)
+    api.refuse = lambda s, e: SalzburgNetzHttpError("HTTP 404") if s == e == hole else None
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 25))
+    assert sum(s == e == hole for _, s, e in api.requests) == 3
+    assert entry.runtime_data.state["backfill_done"]
+    assert hass.states.get(STATUS).state == "ok"
+
+
+@N
+async def test_feed_in_only(recorder_mock, hass, freezer, entry, api):
+    api.obis = "1-1:2.9.0"
+    await start(hass, freezer)
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 2))
+    assert hass.states.get(STATUS).state == "ok"
+    assert hass.states.get(STATUS).attributes["history_from"]
+
+
+@N
+async def test_short_limit_on_second_request(recorder_mock, hass, freezer, entry, api):
+    """Only the second request is repeated, after the block."""
+    await start(hass, freezer)
+    day = date(2026, 3, 2)
+    limit = SalzburgNetzRateLimited(timedelta(hours=2))
+    api.refuse = lambda s, e: limit if e < date(2026, 2, 1) else None
+    await days(hass, freezer, day, day)
+    assert len(api.on(day)) == 2
+    api.refuse = None
+    await go(hass, freezer, datetime(2026, 3, 2, 13, 42, tzinfo=LOCAL_TZ))
+    assert len(api.on(day)) == 3 and api.on(day)[2][1:] == api.on(day)[1][1:]
+    assert hass.states.get(STATUS).state == "ok"
+    await go(hass, freezer, datetime(2026, 3, 2, 18, 0, tzinfo=LOCAL_TZ))
+    assert len(api.on(day)) == 3
+
+
+@pytest.mark.parametrize("persistent_database", [True])
+async def test_reset_with_database_file(recorder_mock, hass, freezer, entry, api):
+    """Deleting and rewriting happen in order, also with a real file."""
+    await start(hass, freezer)
+    await options(hass, entry, price=20, price_from="2025-01-01")
+    costs = await stored(hass, COST)
+    assert len(costs) == 89 * 24
+    await options(hass, entry, price=20, price_from="2025-01-01", price_reset=True)
+    assert await stored(hass, COST) == costs
+
+
+async def test_from_sensor_to_typed_price(recorder_mock, hass, freezer, entry, api):
+    """Costs and caps that came from the sensor stay."""
+    await start(hass, freezer)
+    hass.states.async_set(
+        "sensor.price",
+        "0.3",
+        {"valid_from": "2025-12-02", "deckel": {"2025": {"kwh": 500, "rabatt": 0.1}}},
+    )
+    await options(hass, entry, price_entity="sensor.price")
+    costs = await stored(hass, COST)
+    assert costs[-1] == pytest.approx(89 * 24 * 0.3 - 50)
+    await options(hass, entry, price=30, price_from="2026-02-01")
+    assert await stored(hass, COST) == costs
+
+
+async def test_date_typed_too_early(recorder_mock, hass, freezer, entry, api):
+    """Correcting the date brings back the price it had replaced."""
+    await start(hass, freezer)
+    await options(hass, entry, price=20, price_from="2026-01-01")
+    await options(hass, entry, price=30, price_from="2025-02-15")
+    await options(hass, entry, price=30, price_from="2026-02-15")
+    costs = await stored(hass, COST)
+    assert costs[-1] == pytest.approx(45 * 24 * 0.2 + 14 * 24 * 0.3)
+
+
+async def test_reset_needs_a_date(recorder_mock, hass, freezer, entry, api):
+    hass.states.async_set("sensor.price", "0.3")
+    for source in ({}, {"price_entity": "sensor.price"}):
+        form = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            form["flow_id"], {"cap_year": 2026, "price_reset": True, **source}
+        )
+        assert result["errors"] == {"price_reset": "reset_needs_date"}
