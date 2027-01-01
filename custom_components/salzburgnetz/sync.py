@@ -44,8 +44,11 @@ from .const import (
     BACKFILL_CHUNKS_PER_DAY,
     CHUNK_DAYS,
     CONF_API_KEY,
+    CONF_CAPS,
     CONF_GPNR,
+    CONF_PRICE,
     CONF_PRICE_ENTITY,
+    CONF_PRICE_FROM,
     CONF_ZP,
     DOMAIN,
     HISTORY_DAYS,
@@ -116,7 +119,9 @@ class SalzburgNetzSync:
         self._unsubs: list = []
         self.price_entity: str | None = entry.options.get(CONF_PRICE_ENTITY) or None
         self.prices: Timeline = []
-        self.caps: Caps = {}
+        # Caps typed in by the user; those of the price sensor win for the same year.
+        self._own_caps: Caps = parse_caps(entry.options.get(CONF_CAPS))
+        self._sensor_caps: Caps = {}
 
     # --- lifecycle -------------------------------------------------------
 
@@ -128,7 +133,8 @@ class SalzburgNetzSync:
             }
         self.state = stored.get("state", {})
         self.prices = stored.get("prices", [])
-        self.caps = parse_caps(stored.get("caps"))
+        if self.price_entity:
+            self._sensor_caps = parse_caps(stored.get("caps"))
         if self.state.get("last_error"):
             self.status = self.state["last_error"]
         elif self.state.get("last_sync"):
@@ -147,8 +153,15 @@ class SalzburgNetzSync:
             )
             if (current := self.hass.states.get(self.price_entity)) is not None:
                 await self._price_changed(current)
-            # Write costs once at start-up, also when the price sensor isn't loaded yet.
-            self._push_cost(0)
+        elif (price := self.entry.options.get(CONF_PRICE)) is not None:
+            start = valid_from_timestamp(
+                self.entry.options.get(CONF_PRICE_FROM), self._now_hour(), LOCAL_TZ
+            )
+            self.prices, changed = add_price(self.prices, start, price / 100)
+            if changed is not None:
+                await self._save()
+        # Write costs once at start-up, also when the price sensor isn't loaded yet.
+        self._push_cost(0)
 
         if self._due_now():
             # Catch up shortly after start-up (first install, or HA was off at sync time).
@@ -298,6 +311,14 @@ class SalzburgNetzSync:
 
     # --- cost --------------------------------------------------------------
 
+    @property
+    def caps(self) -> Caps:
+        return {**self._own_caps, **self._sensor_caps}
+
+    @staticmethod
+    def _now_hour() -> float:
+        return dt_util.utcnow().replace(minute=0, second=0, microsecond=0).timestamp()
+
     async def _price_event(self, event: Event[EventStateChangedData]) -> None:
         if (new := event.data["new_state"]) is not None:
             await self._price_changed(new)
@@ -311,12 +332,13 @@ class SalzburgNetzSync:
         if price < 0 or price > 5:
             _LOGGER.warning("Ignoring implausible electricity price %s from %s", price, self.price_entity)
             return
-        now_hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0).timestamp()
-        start = valid_from_timestamp(state.attributes.get("valid_from"), now_hour, LOCAL_TZ)
+        start = valid_from_timestamp(
+            state.attributes.get("valid_from"), self._now_hour(), LOCAL_TZ
+        )
         self.prices, changed = add_price(self.prices, start, price)
         caps = parse_caps(state.attributes.get("deckel"))
-        if caps != self.caps:
-            self.caps = caps
+        if caps != self._sensor_caps:
+            self._sensor_caps = caps
             changed = 0  # the cap can affect every hour
         if changed is None:
             return
@@ -362,7 +384,7 @@ class SalzburgNetzSync:
                 "prices": self.prices,
                 "caps": {
                     str(year): {"kwh": kwh, "rabatt": discount}
-                    for year, (kwh, discount) in self.caps.items()
+                    for year, (kwh, discount) in self._sensor_caps.items()
                 },
             }
         )

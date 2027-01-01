@@ -10,6 +10,15 @@ CONF_ZP = "zp"
 # Optional: a sensor with the price per kWh (e.g. from a bookkeeping app). Its
 # `valid_from` attribute, if present, says from which day that price applies.
 CONF_PRICE_ENTITY = "price_entity"
+# Optional, instead of a sensor: a price typed in by hand (cents per kWh, gross).
+CONF_PRICE = "price"
+CONF_PRICE_FROM = "price_from"
+# Optional: the first kWh of a calendar year are cheaper. Options keep every
+# year as {"2027": {"kwh": 1500, "rabatt": 0.0828}}; the form edits one year.
+CONF_CAPS = "caps"
+CONF_CAP_YEAR = "cap_year"
+CONF_CAP_KWH = "cap_kwh"
+CONF_CAP_DISCOUNT = "cap_discount"
 
 # Data is refreshed once a day and mostly complete by 10-12h (per Salzburg Netz).
 SYNC_HOUR = 11

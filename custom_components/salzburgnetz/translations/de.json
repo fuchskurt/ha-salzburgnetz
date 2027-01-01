@@ -1,0 +1,70 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Salzburg Netz Smart Meter",
+        "description": "Erstelle im Serviceportal der Salzburg Netz einen API-Schlüssel (Kundenkonto → Mein Benutzerkonto → API Schlüssel). Der erste Abruf startet innerhalb einer Minute, danach täglich um 11:40.",
+        "data": {
+          "name": "Name",
+          "api_key": "API-Schlüssel",
+          "gpnr": "Kundennummer (GPNR, 8 Ziffern)",
+          "zp": "Zählpunkt (AT00…)"
+        }
+      },
+      "reconfigure": {
+        "title": "Neuer API-Schlüssel",
+        "description": "Füge einen neuen Schlüssel aus dem Serviceportal der Salzburg Netz ein.",
+        "data": {
+          "api_key": "API-Schlüssel"
+        }
+      }
+    },
+    "error": {
+      "invalid_gpnr": "Die Kundennummer hat 8 Ziffern und beginnt mit 1.",
+      "invalid_zp": "Der Zählpunkt hat 33 Zeichen und beginnt mit AT00 (oder ist eine 10-stellige Anlagennummer, die mit 003 beginnt).",
+      "invalid_key": "Das sieht nicht nach einem vollständigen API-Schlüssel aus."
+    },
+    "abort": {
+      "already_configured": "Dieser Zählpunkt ist bereits eingerichtet.",
+      "reconfigure_successful": "Der neue API-Schlüssel ist gespeichert."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "last_full_day": {
+        "name": "Letzter voller Tag"
+      },
+      "data_until": {
+        "name": "Daten bis"
+      },
+      "status": {
+        "name": "Sync-Status"
+      },
+      "cap_remaining": {
+        "name": "Preisdeckel Rest"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Strompreis",
+        "description": "Optional: Gib deinen Preis ein, dann importiert die Integration auch die Kosten jeder Stunde für das Energie-Dashboard. Trage entweder einen Preis ein oder wähle einen Sensor.\n\n**Preisdeckel:** Sind die ersten kWh im Jahr günstiger, gib an, wie viele kWh das sind und um wie viel jede billiger ist. Beispiel: normal 30,35 ct, im Deckel 22,07 ct, also 8,28 ct Rabatt. Alle Beträge inklusive USt. Lass beide Deckel-Felder leer, wenn es in dem Jahr keinen Deckel gibt. Die Deckel anderer Jahre bleiben erhalten.",
+        "data": {
+          "price": "Preis pro kWh inkl. USt",
+          "price_from": "Preis gültig ab",
+          "price_entity": "Oder: Preissensor (pro kWh)",
+          "cap_year": "Preisdeckel: Kalenderjahr",
+          "cap_kwh": "Preisdeckel: kWh pro Jahr",
+          "cap_discount": "Preisdeckel: Rabatt pro kWh inkl. USt"
+        }
+      }
+    },
+    "error": {
+      "price_twice": "Gib entweder einen Preis oder einen Preissensor an, nicht beides.",
+      "price_from_missing": "Gib an, ab wann der Preis gilt.",
+      "cap_incomplete": "Für einen Preisdeckel brauchst du die kWh und den Rabatt.",
+      "discount_too_high": "Der Rabatt kann nicht höher als der Preis sein."
+    }
+  }
+}

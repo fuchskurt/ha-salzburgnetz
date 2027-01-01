@@ -72,9 +72,75 @@ async def test_example_template(
     assert rows[0]["state"] == pytest.approx(1499 * (full - 0.0828), abs=1e-5)
     assert rows[1]["state"] == pytest.approx(2 * full - 0.0828, abs=1e-5)
 
-    state = hass.states.get("sensor.zuhause_preisdeckel_rest")
+    state = hass.states.get("sensor.zuhause_price_cap_remaining")
     assert float(state.state) == 0
     assert state.attributes["verbraucht"] == 1501
     assert state.attributes["erreicht_am"] == "2027-01-01T01:00:00+01:00"
     assert hass_storage[key]["data"]["caps"] == {"2027": {"kwh": 1500.0, "rabatt": 0.0828}}
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_price_and_cap_from_options_dialog(
+    recorder_mock, enable_custom_integrations, hass, hass_storage, freezer
+):
+    """Everything typed into the dialog, no price sensor and no YAML."""
+    freezer.move_to("2027-01-02T12:00:00+01:00")
+    await hass.config.async_update(currency="EUR", time_zone="Europe/Vienna")
+    entry = MockConfigEntry(
+        domain="salzburgnetz",
+        title="Zuhause",
+        unique_id=ZP,
+        data={"api_key": "x" * 20, "gpnr": "12345678", "zp": ZP},
+    )
+    entry.add_to_hass(hass)
+    key = f"salzburgnetz.{entry.entry_id}"
+    hours = {str(JAN1): 1499.0, str(JAN1 + H): 2.0}
+    hass_storage[key] = {
+        "version": 1,
+        "key": key,
+        "data": {"hours": {"consumption": hours}, "state": {"last_sync": "2027-01-02"}},
+    }
+
+    async def submit(**values):
+        form = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(form["flow_id"], values)
+        await hass.async_block_till_done()
+        return result
+
+    cap = {"cap_year": 2027, "cap_kwh": 1500, "cap_discount": 8.28}
+    price = {"price": 30.353, "price_from": "2027-01-01"}
+    with patch(
+        "custom_components.salzburgnetz.sync.async_add_external_statistics"
+    ) as write:
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        assert not write.called
+
+        for bad, field in (
+            ({**price, **cap, "price_entity": "sensor.x"}, "base"),
+            ({"price": 30, **cap}, "price_from"),
+            ({**price, "cap_year": 2027, "cap_kwh": 1500}, "base"),
+            ({**price, **cap, "cap_discount": 40}, "cap_discount"),
+        ):
+            result = await submit(**bad)
+            assert result["type"] == "form" and field in result["errors"]
+
+        assert (await submit(**price, **cap))["type"] == "create_entry"
+        rows = write.call_args.args[2]
+        assert [r["state"] for r in rows] == pytest.approx(
+            [1499 * 0.22073, 0.22073 + 0.30353], abs=1e-5
+        )
+        assert float(hass.states.get("sensor.zuhause_price_cap_remaining").state) == 0
+
+        # Next year's price and cap leave 2027 as it is.
+        await submit(
+            price=32, price_from="2028-01-01", cap_year=2028, cap_kwh=1000, cap_discount=5
+        )
+        assert write.call_args.args[2] == rows
+        assert set(entry.options["caps"]) == {"2027", "2028"}
+
+        # Empty cap fields remove the cap of that year only.
+        await submit(price=32, price_from="2028-01-01", cap_year=2027)
+        assert set(entry.options["caps"]) == {"2028"}
+        assert write.call_args.args[2][0]["state"] == pytest.approx(1499 * 0.30353)
     await hass.config_entries.async_unload(entry.entry_id)

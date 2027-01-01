@@ -43,23 +43,25 @@ From the Salzburg Netz service portal:
 3. Optional: costs. Because the data is imported a day late, Home Assistant doesn't accept a price sensor or a fixed price here. Instead, let this integration import the costs (next section) and choose **Use a statistic tracking the total costs** → **St. Gilgen cost**.
 4. **Save**. Yesterday and earlier show up right away. Today stays empty until tomorrow after 11:40.
 
-## Costs from a price sensor (optional)
+## Costs (optional)
 
-If you have a sensor with your price per kWh (for example read from your bookkeeping app), the integration can also import the cost of every hour:
+The integration can also import the cost of every hour:
 
-1. Settings → Devices & services → Salzburg Netz → **Configure** → choose the **price sensor** → **Submit**.
-2. A statistic **… cost** (in your Home Assistant currency) appears. Add it in the Energy configuration as described above.
+1. Settings → Devices & services → Salzburg Netz → **Configure**.
+2. Type in your **price per kWh** in cents, including VAT, and the date it applies from. Or choose a **price sensor**, for example one read from your bookkeeping app.
+3. If the first kWh of a calendar year are cheaper (price cap, *Preisdeckel*), also enter the year, the number of kWh and the discount per kWh. → **Submit**.
+4. A statistic **… cost** (in your Home Assistant currency) appears. Add it in the Energy configuration as described above.
 
-How the price is applied:
+When your price changes, enter the new price with its new start date. Hours before that date keep the old price.
+
+The price cap counts your consumption from 1 January and applies the discount until the kWh are used up. For a new year, open **Configure** again and enter that year; earlier years are kept. Years without an entry get the normal price.
+
+How the price of a sensor is applied:
 - If the price sensor has a `valid_from` attribute (a date like `2026-09-01`), the price counts from the start of that day, also for hours already imported. When a new price arrives with a later `valid_from`, the earlier price stays for the hours before it.
 - Without `valid_from`, a new price counts from the hour it changes.
 - Hours before the first known price get no cost. If the price sensor is unavailable, the last known prices are kept.
 
-### Yearly price cap (Preisdeckel)
-
-If the first kWh of a calendar year are cheaper, give the price sensor a `deckel` attribute: per year, the number of kWh (`kwh`) and the discount per kWh including VAT (`rabatt`). The integration counts your consumption from 1 January and applies the discount until the kWh are used up. Years without an entry get the normal price.
-
-[`examples/strompreis.yaml`](examples/strompreis.yaml) is a ready-made template sensor for this. Check its amounts against your own bill, then copy it into `configuration.yaml`, restart Home Assistant and choose **Strompreis** as the price sensor.
+A price sensor can also bring the cap along in a `deckel` attribute, which wins over the one typed in for the same year: [`examples/strompreis.yaml`](examples/strompreis.yaml).
 
 ## Sensors it adds
 
@@ -67,7 +69,7 @@ If the first kWh of a calendar year are cheaper, give the price sensor a `deckel
 |---|---|
 | Last full day | kWh of the most recent complete day (date in the attributes) |
 | Data until | Time of the newest value received |
-| Preisdeckel Rest | kWh left at the capped price this year (used kWh and when the cap was reached in the attributes). Unknown without a `deckel` attribute |
+| Price cap remaining | kWh left at the capped price this year (used kWh and when the cap was reached in the attributes). Unknown without a cap |
 | Sync status | `ok`, or what went wrong. The attributes show how far back the history goes and whether it is complete |
 
 These sensors are only for information. The Energy dashboard reads the hourly statistics directly.

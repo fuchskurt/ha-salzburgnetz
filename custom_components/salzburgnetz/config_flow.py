@@ -15,14 +15,32 @@ from homeassistant.config_entries import (
 )
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
+    DateSelector,
     EntitySelector,
     EntitySelectorConfig,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
 )
+from homeassistant.util import dt as dt_util
 
-from .const import CONF_API_KEY, CONF_GPNR, CONF_PRICE_ENTITY, CONF_ZP, DOMAIN
+from .api import LOCAL_TZ
+from .const import (
+    CONF_API_KEY,
+    CONF_CAP_DISCOUNT,
+    CONF_CAP_KWH,
+    CONF_CAP_YEAR,
+    CONF_CAPS,
+    CONF_GPNR,
+    CONF_PRICE,
+    CONF_PRICE_ENTITY,
+    CONF_PRICE_FROM,
+    CONF_ZP,
+    DOMAIN,
+)
 
 CONF_NAME = "name"
 
@@ -114,23 +132,74 @@ class SalzburgNetzConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
+def _number(maximum: float, step: float, unit: str | None = None) -> NumberSelector:
+    config = NumberSelectorConfig(min=0, max=maximum, step=step, mode=NumberSelectorMode.BOX)
+    if unit:
+        config["unit_of_measurement"] = unit
+    return NumberSelector(config)
+
+
 class SalzburgNetzOptionsFlow(OptionsFlow):
-    """Pick the sensor that holds the electricity price (optional)."""
+    """Electricity price (typed in or from a sensor) and yearly price cap."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        options = self.config_entry.options
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(
-                data={CONF_PRICE_ENTITY: user_input.get(CONF_PRICE_ENTITY) or ""}
-            )
-        current = self.config_entry.options.get(CONF_PRICE_ENTITY) or None
-        key = (
-            vol.Optional(CONF_PRICE_ENTITY, description={"suggested_value": current})
-            if current
-            else vol.Optional(CONF_PRICE_ENTITY)
+            price = user_input.get(CONF_PRICE)
+            kwh = user_input.get(CONF_CAP_KWH)
+            discount = user_input.get(CONF_CAP_DISCOUNT)
+            if user_input.get(CONF_PRICE_ENTITY) and price is not None:
+                errors["base"] = "price_twice"
+            elif price is not None and not user_input.get(CONF_PRICE_FROM):
+                errors[CONF_PRICE_FROM] = "price_from_missing"
+            elif bool(kwh) != bool(discount):
+                errors["base"] = "cap_incomplete"
+            elif discount and price is not None and discount > price:
+                errors[CONF_CAP_DISCOUNT] = "discount_too_high"
+            else:
+                # Other years stay, so a new cap doesn't change costs already imported.
+                caps = dict(options.get(CONF_CAPS, {}))
+                year = str(int(user_input[CONF_CAP_YEAR]))
+                caps.pop(year, None)
+                if kwh and discount:
+                    caps[year] = {"kwh": kwh, "rabatt": round(discount / 100, 6)}
+                data: dict[str, Any] = {
+                    CONF_PRICE_ENTITY: user_input.get(CONF_PRICE_ENTITY) or "",
+                    CONF_CAPS: caps,
+                }
+                if price is not None:
+                    data[CONF_PRICE] = price
+                    data[CONF_PRICE_FROM] = user_input[CONF_PRICE_FROM]
+                return self.async_create_entry(data=data)
+            suggested = user_input
+        else:
+            year = dt_util.now(LOCAL_TZ).year
+            suggested = {
+                CONF_PRICE: options.get(CONF_PRICE),
+                CONF_PRICE_FROM: options.get(CONF_PRICE_FROM) or f"{year}-01-01",
+                CONF_PRICE_ENTITY: options.get(CONF_PRICE_ENTITY) or None,
+                CONF_CAP_YEAR: year,
+            }
+            if cap := options.get(CONF_CAPS, {}).get(str(year)):
+                suggested[CONF_CAP_KWH] = cap["kwh"]
+                suggested[CONF_CAP_DISCOUNT] = round(cap["rabatt"] * 100, 4)
+        schema = vol.Schema(
+            {
+                vol.Optional(CONF_PRICE): _number(500, 0.001, "ct/kWh"),
+                vol.Optional(CONF_PRICE_FROM): DateSelector(),
+                vol.Optional(CONF_PRICE_ENTITY): EntitySelector(
+                    EntitySelectorConfig(domain="sensor")
+                ),
+                vol.Required(CONF_CAP_YEAR): _number(2100, 1),
+                vol.Optional(CONF_CAP_KWH): _number(100000, 1, "kWh"),
+                vol.Optional(CONF_CAP_DISCOUNT): _number(500, 0.001, "ct/kWh"),
+            }
         )
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema({key: EntitySelector(EntitySelectorConfig(domain="sensor"))}),
+            data_schema=self.add_suggested_values_to_schema(schema, suggested),
+            errors=errors,
         )

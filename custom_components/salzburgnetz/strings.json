@@ -41,7 +41,7 @@
         "name": "Sync status"
       },
       "cap_remaining": {
-        "name": "Preisdeckel Rest"
+        "name": "Price cap remaining"
       }
     }
   },
@@ -49,11 +49,22 @@
     "step": {
       "init": {
         "title": "Electricity price",
-        "description": "Optional: choose a sensor with your price per kWh (e.g. from your bookkeeping app). The integration then also imports the cost of each hour, which the Energy dashboard shows. If the sensor has a `valid_from` attribute, the price is applied from that day; otherwise from the moment it changes.",
+        "description": "Optional: enter your price, and the integration also imports the cost of each hour for the Energy dashboard. Either type in a price or choose a sensor.\n\n**Price cap:** if the first kWh of a year are cheaper, enter how many kWh and how much cheaper each one is. Example: normally 30.35 ct, 22.07 ct within the cap, so the discount is 8.28 ct. All amounts include VAT. Leave both cap fields empty if there is no cap in that year; caps of other years are kept.",
         "data": {
-          "price_entity": "Price sensor (per kWh)"
+          "price": "Price per kWh, including VAT",
+          "price_from": "Price valid from",
+          "price_entity": "Or: price sensor (per kWh)",
+          "cap_year": "Price cap: calendar year",
+          "cap_kwh": "Price cap: kWh per year",
+          "cap_discount": "Price cap: discount per kWh, including VAT"
         }
       }
+    },
+    "error": {
+      "price_twice": "Enter either a price or a price sensor, not both.",
+      "price_from_missing": "Enter the date from which the price applies.",
+      "cap_incomplete": "For a price cap, enter both the kWh and the discount.",
+      "discount_too_high": "The discount can't be higher than the price."
     }
   }
 }
