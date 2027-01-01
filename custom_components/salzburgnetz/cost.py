@@ -45,6 +45,20 @@ def cap_usage(
     return round(used, 3), reached
 
 
+def price_factor(unit: object) -> float | None:
+    """Factor from a sensor's unit to currency per kWh, or None if it isn't a price.
+
+    'EUR/kWh' -> 1, 'ct/kWh' -> 0.01, 'EUR/MWh' -> 0.001; no unit counts as EUR/kWh.
+    """
+    if unit in (None, ""):
+        return 1.0
+    money, _, energy = str(unit).lower().replace(" ", "").partition("/")
+    per_kwh = {"kwh": 1.0, "mwh": 0.001, "wh": 1000.0}.get(energy)
+    if not money or per_kwh is None:
+        return None
+    return per_kwh * (0.01 if money in ("ct", "c", "cent", "cents", "¢") else 1.0)
+
+
 def valid_from_timestamp(valid_from: object, fallback: float, tz: tzinfo) -> float:
     """Start of a price: its `valid_from` date (local midnight), else the fallback time."""
     if isinstance(valid_from, str) and valid_from:

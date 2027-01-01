@@ -13,6 +13,8 @@ CONF_PRICE_ENTITY = "price_entity"
 # Optional, instead of a sensor: a price typed in by hand (cents per kWh, gross).
 CONF_PRICE = "price"
 CONF_PRICE_FROM = "price_from"
+# Time at which the user last asked to forget all earlier prices.
+CONF_PRICE_RESET = "price_reset"
 # Optional: the first kWh of a calendar year are cheaper. Options keep every
 # year as {"2027": {"kwh": 1500, "rabatt": 0.0828}}; the form edits one year.
 CONF_CAPS = "caps"
@@ -33,6 +35,12 @@ HISTORY_DAYS = 3 * 365
 # Older 90-day pieces fetched per day while backfilling (the API allows only a
 # handful of requests per day, shared with anything else using the same account).
 BACKFILL_CHUNKS_PER_DAY = 1
+# Days with missing hours are requested again this often, then accepted as missing.
+GAP_TRIES = 3
+# The limit is a daily one, so never wait longer than this.
+MAX_BLOCK_HOURS = 24
+# Data normally arrives a day late; older than this is worth a hint in the status.
+STALE_DAYS = 4
 
 OBIS_CONSUMPTION = "1-1:1.9.0"
 OBIS_FEED_IN = "1-1:2.9.0"

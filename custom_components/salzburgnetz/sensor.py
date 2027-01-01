@@ -11,7 +11,7 @@ from homeassistant.const import EntityCategory, UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import SalzburgNetzConfigEntry
 from .const import DOMAIN, SIGNAL_UPDATED
@@ -21,7 +21,7 @@ from .sync import KINDS, SalzburgNetzSync, statistic_id
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: SalzburgNetzConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     sync = entry.runtime_data
     async_add_entities(
@@ -135,6 +135,7 @@ class StatusSensor(_Base):
             "history_from": history.isoformat() if history else None,
             "history_complete": bool(state.get("backfill_done")),
             "last_sync": state.get("last_sync"),
+            "price_problem": self.sync.price_problem,
             "statistic_ids": [
                 statistic_id(self.sync.zp, kind)
                 for kind in KINDS

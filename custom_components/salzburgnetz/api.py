@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 import logging
+import math
 import re
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from .const import API_BASE, OBIS_CONSUMPTION, OBIS_FEED_IN
+from .const import API_BASE, MAX_BLOCK_HOURS, OBIS_CONSUMPTION, OBIS_FEED_IN
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,11 +70,13 @@ class SalzburgNetzApi:
                 if resp.status == 429:
                     raise SalzburgNetzRateLimited(_retry_after(resp.headers))
                 if resp.status >= 400:
-                    text = (await resp.text())[:200]
+                    text = (await resp.text(errors="replace"))[:200]
                     raise SalzburgNetzError(f"HTTP {resp.status}: {text}")
                 return await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError) as err:
-            raise SalzburgNetzError(str(err)) from err
+            raise SalzburgNetzError(str(err) or type(err).__name__) from err
+        except ValueError as err:  # not JSON, or not even text
+            raise SalzburgNetzError("unreadable answer from the server") from err
 
 
 def _retry_after(headers: Any) -> timedelta:
@@ -83,8 +86,9 @@ def _retry_after(headers: Any) -> timedelta:
         if value:
             match = re.search(r"\d+(?:[.,]\d+)?", str(value))
             if match:
-                return timedelta(hours=float(match.group().replace(",", ".")))
-    return timedelta(hours=24)
+                hours = float(match.group().replace(",", "."))
+                return timedelta(hours=min(hours, MAX_BLOCK_HOURS))
+    return timedelta(hours=MAX_BLOCK_HOURS)
 
 
 def _rows(payload: Any) -> list[dict[str, Any]]:
@@ -142,7 +146,9 @@ def _parse_offset(value: Any) -> timezone | None:
     return timezone(sign * delta)
 
 
-def _parse_start(row: dict[str, Any], seen: set[tuple[str, str]]) -> datetime | None:
+def _parse_start(
+    row: dict[str, Any], kind: str, seen: set[tuple[str, str, str]]
+) -> datetime | None:
     """Start of the quarter hour as an aware UTC datetime."""
     day = _get(row, "Datum", "Date")
     time = _get(row, "Uhrzeit", "Zeit", "Time")
@@ -162,7 +168,7 @@ def _parse_start(row: dict[str, Any], seen: set[tuple[str, str]]) -> datetime | 
         local = naive.replace(tzinfo=offset)
     else:
         # No offset given: the repeated hour when summer time ends comes twice.
-        key = (day, time)
+        key = (kind, day, time)
         local = naive.replace(tzinfo=LOCAL_TZ, fold=1 if key in seen else 0)
         seen.add(key)
     return local.astimezone(timezone.utc)
@@ -177,7 +183,7 @@ def parse_profile(payload: Any) -> dict[str, dict[int, float]]:
         "consumption": defaultdict(float),
         "feed_in": defaultdict(float),
     }
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()
     for row in _rows(payload):
         obis = str(_get(row, "OBIS") or OBIS_CONSUMPTION)
         if obis.startswith(OBIS_CONSUMPTION):
@@ -187,8 +193,11 @@ def parse_profile(payload: Any) -> dict[str, dict[int, float]]:
         else:
             continue
         value = _parse_number(_get(row, "Wert", "Value"))
-        start = _parse_start(row, seen)
-        if value is None or start is None:
+        try:
+            start = _parse_start(row, kind, seen)
+        except (ValueError, OverflowError):
+            start = None  # impossible date or offset: skip this row only
+        if value is None or not math.isfinite(value) or start is None:
             continue
         unit = str(_get(row, "Einheit", "Unit") or "kWh").strip().lower()
         if unit == "wh":

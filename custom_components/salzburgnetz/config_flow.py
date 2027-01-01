@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import re
 from typing import Any
 
@@ -11,10 +12,11 @@ from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.core import callback
 from homeassistant.helpers.selector import (
+    BooleanSelector,
     DateSelector,
     EntitySelector,
     EntitySelectorConfig,
@@ -38,11 +40,13 @@ from .const import (
     CONF_PRICE,
     CONF_PRICE_ENTITY,
     CONF_PRICE_FROM,
+    CONF_PRICE_RESET,
     CONF_ZP,
     DOMAIN,
 )
 
 CONF_NAME = "name"
+DEFAULT_NAME = "Salzburg Netz"
 
 
 def _check(data: dict[str, Any]) -> dict[str, str]:
@@ -76,7 +80,7 @@ class SalzburgNetzConfigFlow(ConfigFlow, domain=DOMAIN):
 
     @staticmethod
     @callback
-    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
+    def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlowWithReload:
         return SalzburgNetzOptionsFlow()
 
     async def async_step_user(
@@ -88,13 +92,13 @@ class SalzburgNetzConfigFlow(ConfigFlow, domain=DOMAIN):
             if not (errors := _check(data)):
                 await self.async_set_unique_id(data[CONF_ZP])
                 self._abort_if_unique_id_configured()
-                title = data.pop(CONF_NAME) or "Salzburg Netz"
+                title = data.pop(CONF_NAME) or DEFAULT_NAME
                 return self.async_create_entry(title=title, data=data)
         return self.async_show_form(
             step_id="user",
             data_schema=vol.Schema(
                 {
-                    vol.Optional(CONF_NAME, default="St. Gilgen"): str,
+                    vol.Optional(CONF_NAME, default=DEFAULT_NAME): str,
                     vol.Required(CONF_API_KEY): TextSelector(
                         TextSelectorConfig(type=TextSelectorType.PASSWORD)
                     ),
@@ -108,24 +112,39 @@ class SalzburgNetzConfigFlow(ConfigFlow, domain=DOMAIN):
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Paste a new API key (keys are valid for at most two years)."""
-        entry = self._get_reconfigure_entry()
+        """Paste a new API key (valid for at most two years) or fix the customer number."""
+        return await self._update_access("reconfigure", self._get_reconfigure_entry(), user_input)
+
+    async def async_step_reauth(self, entry_data: Mapping[str, Any]) -> ConfigFlowResult:
+        """Salzburg Netz rejected the API key."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        return await self._update_access("reauth_confirm", self._get_reauth_entry(), user_input)
+
+    async def _update_access(
+        self, step_id: str, entry: ConfigEntry, user_input: dict[str, Any] | None
+    ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         if user_input is not None:
-            key = user_input[CONF_API_KEY].strip()
-            if len(key) < 10:
-                errors[CONF_API_KEY] = "invalid_key"
-            else:
+            data = _clean({**entry.data, **user_input})
+            errors = {k: v for k, v in _check(data).items() if k in user_input}
+            if not errors:
                 return self.async_update_reload_and_abort(
-                    entry, data_updates={CONF_API_KEY: key}
+                    entry, data_updates={k: data[k] for k in (CONF_API_KEY, CONF_GPNR)}
                 )
         return self.async_show_form(
-            step_id="reconfigure",
+            step_id=step_id,
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_API_KEY): TextSelector(
                         TextSelectorConfig(type=TextSelectorType.PASSWORD)
-                    )
+                    ),
+                    vol.Required(
+                        CONF_GPNR, default=(user_input or entry.data)[CONF_GPNR]
+                    ): str,
                 }
             ),
             errors=errors,
@@ -139,7 +158,7 @@ def _number(maximum: float, step: float, unit: str | None = None) -> NumberSelec
     return NumberSelector(config)
 
 
-class SalzburgNetzOptionsFlow(OptionsFlow):
+class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
     """Electricity price (typed in or from a sensor) and yearly price cap."""
 
     async def async_step_init(
@@ -173,6 +192,10 @@ class SalzburgNetzOptionsFlow(OptionsFlow):
                 if price is not None:
                     data[CONF_PRICE] = price
                     data[CONF_PRICE_FROM] = user_input[CONF_PRICE_FROM]
+                if user_input.get(CONF_PRICE_RESET):
+                    data[CONF_PRICE_RESET] = dt_util.utcnow().isoformat()
+                elif reset := options.get(CONF_PRICE_RESET):
+                    data[CONF_PRICE_RESET] = reset
                 return self.async_create_entry(data=data)
             suggested = user_input
         else:
@@ -196,6 +219,7 @@ class SalzburgNetzOptionsFlow(OptionsFlow):
                 vol.Required(CONF_CAP_YEAR): _number(2100, 1),
                 vol.Optional(CONF_CAP_KWH): _number(100000, 1, "kWh"),
                 vol.Optional(CONF_CAP_DISCOUNT): _number(500, 0.001, "ct/kWh"),
+                vol.Optional(CONF_PRICE_RESET, default=False): BooleanSelector(),
             }
         )
         return self.async_show_form(

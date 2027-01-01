@@ -4,19 +4,26 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 import logging
+import math
 from typing import Any
 
-from homeassistant.components import persistent_notification
 from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
-from homeassistant.components.recorder.statistics import async_add_external_statistics
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.components.recorder.models import (
+    StatisticData,
+    StatisticMeanType,
+    StatisticMetaData,
+)
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    statistics_during_period,
+)
+from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntry
 from homeassistant.const import UnitOfEnergy
-from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.core import CALLBACK_TYPE, Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
-    async_call_later,
+    async_track_point_in_utc_time,
     async_track_state_change_event,
     async_track_time_change,
 )
@@ -38,6 +45,7 @@ from .cost import (
     cap_usage,
     cost_rows,
     parse_caps,
+    price_factor,
     valid_from_timestamp,
 )
 from .const import (
@@ -49,19 +57,18 @@ from .const import (
     CONF_PRICE,
     CONF_PRICE_ENTITY,
     CONF_PRICE_FROM,
+    CONF_PRICE_RESET,
     CONF_ZP,
     DOMAIN,
+    GAP_TRIES,
     HISTORY_DAYS,
+    MAX_BLOCK_HOURS,
     RECENT_DAYS,
     SIGNAL_UPDATED,
+    STALE_DAYS,
     SYNC_HOUR,
     SYNC_MINUTE,
 )
-
-try:  # Home Assistant 2025.4+
-    from homeassistant.components.recorder.models import StatisticMeanType
-except ImportError:  # pragma: no cover
-    StatisticMeanType = None
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -75,24 +82,20 @@ def statistic_id(zp: str, kind: str) -> str:
 
 
 COST = "cost"
+# Highest believable price per kWh; more means a wrong unit.
+MAX_PRICE = 5
 
 
 def _metadata(stat_id: str, name: str, unit: str = UnitOfEnergy.KILO_WATT_HOUR) -> StatisticMetaData:
-    meta: dict[str, Any] = {
-        "has_sum": True,
-        "name": name,
-        "source": DOMAIN,
-        "statistic_id": stat_id,
-        "unit_of_measurement": unit,
-    }
-    fields = getattr(StatisticMetaData, "__annotations__", {})
-    if StatisticMeanType is not None and "mean_type" in fields:
-        meta["mean_type"] = StatisticMeanType.NONE
-    else:
-        meta["has_mean"] = False
-    if "unit_class" in fields:
-        meta["unit_class"] = "energy" if unit == UnitOfEnergy.KILO_WATT_HOUR else None
-    return meta  # type: ignore[return-value]
+    return StatisticMetaData(
+        has_sum=True,
+        mean_type=StatisticMeanType.NONE,
+        name=name,
+        source=DOMAIN,
+        statistic_id=stat_id,
+        unit_class="energy" if unit == UnitOfEnergy.KILO_WATT_HOUR else None,
+        unit_of_measurement=unit,
+    )
 
 
 class SalzburgNetzSync:
@@ -117,8 +120,11 @@ class SalzburgNetzSync:
         self._running = False
         self._pending: dict[str, int] = {}
         self._unsubs: list = []
+        self._unsub_catch_up: CALLBACK_TYPE | None = None
+        self._stopped = False
         self.price_entity: str | None = entry.options.get(CONF_PRICE_ENTITY) or None
         self.prices: Timeline = []
+        self.price_problem: str | None = None
         # Caps typed in by the user; those of the price sensor win for the same year.
         self._own_caps: Caps = parse_caps(entry.options.get(CONF_CAPS))
         self._sensor_caps: Caps = {}
@@ -132,19 +138,18 @@ class SalzburgNetzSync:
                 int(k): v for k, v in stored.get("hours", {}).get(kind, {}).items()
             }
         self.state = stored.get("state", {})
-        self.prices = stored.get("prices", [])
+        # Older versions could store a NaN price, which comes back as None.
+        self.prices = [p for p in stored.get("prices", []) if p[1] is not None]
         if self.price_entity:
             self._sensor_caps = parse_caps(stored.get("caps"))
-        if self.state.get("last_error"):
-            self.status = self.state["last_error"]
-        elif self.state.get("last_sync"):
-            self.status = "ok"
+        self._update_status()
 
         self._unsubs.append(
             async_track_time_change(
-                self.hass, self._scheduled, hour=SYNC_HOUR, minute=SYNC_MINUTE, second=0
+                self.hass, self._start_sync, hour=SYNC_HOUR, minute=SYNC_MINUTE, second=0
             )
         )
+        self._apply_price_reset()
         if self.price_entity:
             self._unsubs.append(
                 async_track_state_change_event(
@@ -153,25 +158,29 @@ class SalzburgNetzSync:
             )
             if (current := self.hass.states.get(self.price_entity)) is not None:
                 await self._price_changed(current)
-        elif (price := self.entry.options.get(CONF_PRICE)) is not None:
-            start = valid_from_timestamp(
-                self.entry.options.get(CONF_PRICE_FROM), self._now_hour(), LOCAL_TZ
-            )
-            self.prices, changed = add_price(self.prices, start, price / 100)
-            if changed is not None:
-                await self._save()
-        # Write costs once at start-up, also when the price sensor isn't loaded yet.
-        self._push_cost(0)
+        else:
+            self._apply_typed_price()
+        await self._save()
+        self.entry.async_create_background_task(
+            self.hass, self._repair_statistics(), f"{DOMAIN} check statistics"
+        )
 
-        if self._due_now():
+        if (blocked := self._blocked_until()) is not None:
+            self._schedule_catch_up(blocked + timedelta(minutes=1))
+        elif self._due_now():
             # Catch up shortly after start-up (first install, or HA was off at sync time).
-            self._unsubs.append(async_call_later(self.hass, 30, self._scheduled))
+            self._schedule_catch_up(dt_util.utcnow() + timedelta(seconds=30))
 
     @callback
     def async_stop(self) -> None:
+        """Stop the timers. Home Assistant cancels a running sync when the entry unloads."""
+        self._stopped = True
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
+        if self._unsub_catch_up:
+            self._unsub_catch_up()
+            self._unsub_catch_up = None
 
     async def async_remove(self) -> None:
         await self._store.async_remove()
@@ -181,15 +190,48 @@ class SalzburgNetzSync:
 
     def _due_now(self) -> bool:
         now = dt_util.now(LOCAL_TZ)
-        if not self.state.get("last_sync") or self.state.get("auth_failed"):
-            # First install, or a new key was just pasted after the old one was rejected.
-            return True
-        if self.state["last_sync"] == now.date().isoformat():
+        today = now.date().isoformat()
+        if self.state.get("auth_failed"):
+            return True  # a new key was just pasted after the old one was rejected
+        if self.state.get("gpnr", self.entry.data[CONF_GPNR]) != self.entry.data[CONF_GPNR]:
+            return True  # the customer number was corrected
+        if today in (self.state.get("last_sync"), self.state.get("last_attempt")):
             return False
+        if not self.state.get("last_sync"):
+            return True  # first install
         return (now.hour, now.minute) >= (SYNC_HOUR, SYNC_MINUTE)
 
-    async def _scheduled(self, _now: datetime | None = None) -> None:
-        await self.async_sync()
+    def _blocked_until(self) -> datetime | None:
+        """End of the daily limit, or None if requests are allowed."""
+        if not (blocked := self.state.get("blocked_until")):
+            return None
+        until = datetime.fromisoformat(blocked)
+        now = dt_util.utcnow()
+        if now < until <= now + timedelta(hours=MAX_BLOCK_HOURS):
+            return until
+        return None
+
+    @callback
+    def _schedule_catch_up(self, when: datetime) -> None:
+        """Plan one extra run, in place of an earlier planned one."""
+        if self._stopped:
+            return
+        if self._unsub_catch_up:
+            self._unsub_catch_up()
+        self._unsub_catch_up = async_track_point_in_utc_time(self.hass, self._catch_up, when)
+
+    @callback
+    def _catch_up(self, now: datetime) -> None:
+        self._unsub_catch_up = None
+        if self._due_now():
+            self._start_sync(now)
+
+    @callback
+    def _start_sync(self, _now: datetime) -> None:
+        # Bound to the entry: unloading cancels it and waits for its last save.
+        self.entry.async_create_background_task(
+            self.hass, self.async_sync(), f"{DOMAIN} sync"
+        )
 
     # --- sync ------------------------------------------------------------
 
@@ -197,21 +239,24 @@ class SalzburgNetzSync:
         """Run the daily requests: recent days, plus older history while backfilling."""
         if self._running:
             return
-        blocked = self.state.get("blocked_until")
-        if blocked and dt_util.utcnow() < datetime.fromisoformat(blocked):
+        if (blocked := self._blocked_until()) is not None:
             _LOGGER.info("Salzburg Netz daily limit reached, waiting until %s", blocked)
             return
         self._running = True
         try:
             await self._sync()
+        except Exception as err:  # noqa: BLE001 - must show up in the status sensor
+            _LOGGER.exception("Salzburg Netz sync failed")
+            self._set_error(f"unexpected error: {type(err).__name__}")
         finally:
-            # One write per run, from the oldest hour that changed.
-            for kind, from_hour in self._pending.items():
-                self._push(kind, from_hour)
-            if "consumption" in self._pending:
-                self._push_cost(self._pending["consumption"])
-            self._pending.clear()
             self._running = False
+            # One write per run, from the oldest hour that changed.
+            pending, self._pending = self._pending, {}
+            for kind, from_hour in pending.items():
+                self._push(kind, from_hour)
+            if "consumption" in pending:
+                self._push_cost(pending["consumption"])
+            self._update_status()
             await self._save()
             async_dispatcher_send(self.hass, SIGNAL_UPDATED.format(self.entry.entry_id))
 
@@ -222,28 +267,58 @@ class SalzburgNetzSync:
 
         # Recent window. On the very first run take a whole chunk, so history starts right away.
         start = today - timedelta(days=(CHUNK_DAYS if first_run else RECENT_DAYS) - 1)
-        if not await self._fetch(start, today):
+        received = await self._fetch(start, today)
+        if received is None:
             return
+        self.state["last_attempt"] = today.isoformat()
+        self.state["gpnr"] = self.entry.data[CONF_GPNR]
+        if first_run and not received:
+            return  # still a first run tomorrow
+        self.state["last_sync"] = today.isoformat()
         if first_run:
             self.state["backfill_before"] = start.isoformat()
-        self.state["last_sync"] = today.isoformat()
+            return
 
-        for _ in range(0 if first_run else BACKFILL_CHUNKS_PER_DAY):
-            if self.state.get("backfill_done"):
+        for _ in range(BACKFILL_CHUNKS_PER_DAY):
+            # Holes left by an outage first, then older history.
+            if missing := self._missing_days(oldest_allowed, start - timedelta(days=1)):
+                done = await self._fetch_gap(missing)
+            else:
+                done = await self._fetch_older(oldest_allowed, today)
+            if not done:
                 break
-            before = date.fromisoformat(self.state.get("backfill_before", today.isoformat()))
-            end = before - timedelta(days=1)
-            if end < oldest_allowed:
-                self.state["backfill_done"] = True
-                break
-            chunk_start = max(end - timedelta(days=CHUNK_DAYS - 1), oldest_allowed)
-            new_rows = await self._fetch(chunk_start, end)
-            if new_rows is None:
-                break
-            self.state["backfill_before"] = chunk_start.isoformat()
-            if new_rows == 0:
-                # Nothing older than this: the meter (or its smart readout) starts here.
-                self.state["backfill_done"] = True
+
+    async def _fetch_gap(self, missing: list[date]) -> bool:
+        """Request the oldest missing days again. False if the request failed."""
+        last = missing[0] + timedelta(days=CHUNK_DAYS - 1)
+        wanted = [day for day in missing if day <= last]
+        if await self._fetch(wanted[0], wanted[-1]) is None:
+            return False
+        tries = self.state.setdefault("gap_tries", {})
+        still_missing = set(self._missing_days(wanted[0], wanted[-1]))
+        for day in wanted:
+            if day in still_missing:
+                tries[day.isoformat()] = tries.get(day.isoformat(), 0) + 1
+            else:
+                tries.pop(day.isoformat(), None)
+        return True
+
+    async def _fetch_older(self, oldest_allowed: date, today: date) -> bool:
+        """Request the next older piece of history. False if done or failed."""
+        before = date.fromisoformat(self.state.get("backfill_before", today.isoformat()))
+        end = before - timedelta(days=1)
+        if end < oldest_allowed:
+            self.state["backfill_done"] = True
+            return False
+        self.state.pop("backfill_done", None)
+        start = max(end - timedelta(days=CHUNK_DAYS - 1), oldest_allowed)
+        # An empty answer doesn't end the history: there may be older data behind it.
+        if await self._fetch(start, end) is None:
+            return False
+        self.state["backfill_before"] = start.isoformat()
+        if start <= oldest_allowed:
+            self.state["backfill_done"] = True
+        return True
 
     async def _fetch(self, start: date, end: date) -> int | None:
         """Fetch one range and store it. Returns hours received, or None on error."""
@@ -253,20 +328,13 @@ class SalzburgNetzSync:
         except SalzburgNetzRateLimited as err:
             until = dt_util.utcnow() + err.retry_after
             self.state["blocked_until"] = until.isoformat()
+            self._schedule_catch_up(until + timedelta(minutes=1))
             self._set_error(f"daily request limit reached, next try after {dt_util.as_local(until):%d.%m. %H:%M}")
             return None
         except SalzburgNetzAuthError:
             self._set_error("API key rejected (expired or deleted?)")
             self.state["auth_failed"] = True
-            persistent_notification.async_create(
-                self.hass,
-                "Salzburg Netz rejected the API key. Create a new key in the "
-                "Salzburg Netz service portal (Kundenkonto → Mein Benutzerkonto → "
-                "API Schlüssel), then in Home Assistant open Settings → Devices & "
-                "services → Salzburg Netz → ⋮ → Reconfigure and paste it.",
-                title="Salzburg Netz: API key",
-                notification_id=f"{DOMAIN}_auth_{self.entry.entry_id}",
-            )
+            self.entry.async_start_reauth(self.hass)
             return None
         except SalzburgNetzError as err:
             self._set_error(f"request failed: {err}")
@@ -285,7 +353,9 @@ class SalzburgNetzSync:
         self.state.pop("blocked_until", None)
         self.state.pop("last_error", None)
         self.state.pop("auth_failed", None)
-        self.status = "ok"
+        # The key works (again): a request for a new one is settled.
+        for flow in list(self.entry.async_get_active_flows(self.hass, {SOURCE_REAUTH})):
+            self.hass.config_entries.flow.async_abort(flow["flow_id"])
         return count
 
     @callback
@@ -319,19 +389,132 @@ class SalzburgNetzSync:
     def _now_hour() -> float:
         return dt_util.utcnow().replace(minute=0, second=0, microsecond=0).timestamp()
 
+    @property
+    def _has_price_source(self) -> bool:
+        return bool(self.price_entity) or self.entry.options.get(CONF_PRICE) is not None
+
+    @callback
+    def _apply_price_reset(self) -> None:
+        """Forget all earlier prices and their costs, once per request in the dialog."""
+        reset = self.entry.options.get(CONF_PRICE_RESET)
+        if not reset or reset == self.state.get("price_reset"):
+            return
+        self.state["price_reset"] = reset
+        self.state.pop("typed_price", None)
+        self.prices = []
+        self._clear_cost()
+
+    @callback
+    def _apply_typed_price(self) -> None:
+        """Bring the price typed into the dialog into the timeline."""
+        if (cents := self.entry.options.get(CONF_PRICE)) is None:
+            return
+        price = cents / 100
+        start = valid_from_timestamp(
+            self.entry.options.get(CONF_PRICE_FROM), self._now_hour(), LOCAL_TZ
+        )
+        old = self.state.get("typed_price") or (self.prices[-1] if self.prices else None)
+        if old and old[1] == price and old[0] != start:
+            # Same price, other date: the date was corrected, it isn't a new price.
+            self.prices = [p for p in self.prices if p != old]
+        self.prices, _ = add_price(self.prices, start, price)
+        self.state["typed_price"] = [start, price]
+
+    @callback
+    def _clear_cost(self) -> None:
+        get_instance(self.hass).async_clear_statistics([statistic_id(self.zp, COST)])
+
+    async def _repair_statistics(self) -> None:
+        """Compare the recorder with our own data and write what is missing or differs.
+
+        Restores the statistics after the database was lost, and applies a changed
+        price or cap, without rewriting years of unchanged rows at every start.
+        """
+        ids = {statistic_id(self.zp, kind) for kind in [*KINDS, COST]}
+        try:
+            stored = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period,
+                self.hass,
+                dt_util.utc_from_timestamp(0),
+                None,
+                ids,
+                "hour",
+                None,
+                {"sum"},
+            )
+        except Exception:  # noqa: BLE001 - only a check, the daily sync still works
+            _LOGGER.exception("Could not read the imported statistics")
+            return
+        if self._stopped:
+            return
+        in_db = {
+            stat_id: {int(row["start"]): row["sum"] for row in rows}
+            for stat_id, rows in stored.items()
+        }
+
+        def first_difference(stat_id: str, expected: dict[int, float]) -> int | None:
+            have = in_db.get(stat_id, {})
+            return next(
+                (
+                    hour
+                    for hour, total in expected.items()
+                    if have.get(hour) is None or abs(have[hour] - total) > 1e-5
+                ),
+                None,
+            )
+
+        for kind in KINDS:
+            total = 0.0
+            expected: dict[int, float] = {}
+            for hour in sorted(self.hours[kind]):
+                total += self.hours[kind][hour]
+                expected[hour] = total
+            hour = first_difference(statistic_id(self.zp, kind), expected)
+            if hour is not None:
+                self._push(kind, hour)
+
+        if not self._has_price_source:
+            return
+        cost_id = statistic_id(self.zp, COST)
+        expected = {
+            hour: total
+            for hour, _, total in cost_rows(
+                self.hours["consumption"], self.prices, 0, self.caps, LOCAL_TZ
+            )
+        }
+        if any(h in self.hours["consumption"] and h not in expected for h in in_db.get(cost_id, {})):
+            # Costs of hours that no longer have a price: rows can't be deleted one by one.
+            self._clear_cost()
+            self._push_cost(0)
+        elif (hour := first_difference(cost_id, expected)) is not None:
+            self._push_cost(hour)
+
     async def _price_event(self, event: Event[EventStateChangedData]) -> None:
-        if (new := event.data["new_state"]) is not None:
+        if not self._stopped and (new := event.data["new_state"]) is not None:
             await self._price_changed(new)
 
     async def _price_changed(self, state: State) -> None:
         """Record a price and rewrite the cost from the hour it applies."""
         try:
-            price = float(state.state)
+            value = float(state.state)
         except ValueError:
             return  # unavailable / unknown: keep the prices we have
-        if price < 0 or price > 5:
-            _LOGGER.warning("Ignoring implausible electricity price %s from %s", price, self.price_entity)
+        unit = state.attributes.get("unit_of_measurement")
+        factor = price_factor(unit)
+        price = round(value * factor, 8) if factor is not None else math.nan
+        # Hourly tariffs can be negative. "not <=" also catches NaN.
+        if not abs(price) <= MAX_PRICE:
+            self.price_problem = f"{value:g} {unit or ''}".strip()
+            _LOGGER.warning(
+                "Ignoring implausible electricity price %s from %s",
+                self.price_problem,
+                self.price_entity,
+            )
+            async_dispatcher_send(self.hass, SIGNAL_UPDATED.format(self.entry.entry_id))
             return
+        if self.price_problem:
+            self.price_problem = None
+            async_dispatcher_send(self.hass, SIGNAL_UPDATED.format(self.entry.entry_id))
         start = valid_from_timestamp(
             state.attributes.get("valid_from"), self._now_hour(), LOCAL_TZ
         )
@@ -349,7 +532,7 @@ class SalzburgNetzSync:
 
     @callback
     def _push_cost(self, from_hour: float) -> None:
-        if not self.prices:
+        if not self.prices or not self._has_price_source:
             return
         rows = [
             StatisticData(start=datetime.fromtimestamp(hour, timezone.utc), state=cost, sum=total)
@@ -370,8 +553,24 @@ class SalzburgNetzSync:
 
     def _set_error(self, message: str) -> None:
         _LOGGER.warning("Salzburg Netz: %s", message)
-        self.status = message
         self.state["last_error"] = message
+        self._update_status()
+
+    @callback
+    def _update_status(self) -> None:
+        until = self.data_until()
+        if error := self.state.get("last_error"):
+            self.status = error
+        elif until is None:
+            self.status = (
+                "no data received yet"
+                if self.state.get("last_attempt")
+                else "waiting for first sync"
+            )
+        elif dt_util.utcnow() - until > timedelta(days=STALE_DAYS):
+            self.status = f"no new data since {until.astimezone(LOCAL_TZ):%d.%m.%Y}"
+        else:
+            self.status = "ok"
 
     async def _save(self) -> None:
         await self._store.async_save(
@@ -391,18 +590,42 @@ class SalzburgNetzSync:
 
     # --- values for the sensors ------------------------------------------
 
-    def last_full_day(self) -> tuple[date, float] | None:
-        """Most recent local day with all its hours present."""
+    def _hours_per_day(self) -> dict[date, list[float]]:
         days: dict[date, list[float]] = {}
         for hour, value in self.hours["consumption"].items():
             day = datetime.fromtimestamp(hour, LOCAL_TZ).date()
             days.setdefault(day, []).append(value)
+        return days
+
+    @staticmethod
+    def _day_length(day: date) -> int:
+        """Hours of a local day: 24, or 23 / 25 when the clock changes."""
+        start = datetime.combine(day, datetime.min.time(), LOCAL_TZ)
+        end = datetime.combine(day + timedelta(days=1), datetime.min.time(), LOCAL_TZ)
+        return round((end.timestamp() - start.timestamp()) / 3600)
+
+    def _missing_days(self, first: date, last: date) -> list[date]:
+        """Incomplete days within our history that are still worth requesting."""
+        if (history := self.history_from()) is None:
+            return []
+        days = self._hours_per_day()
+        tries = self.state.get("gap_tries", {})
+        missing = []
+        day = max(first, history)
+        while day <= last:
+            if (
+                len(days.get(day, [])) < self._day_length(day)
+                and tries.get(day.isoformat(), 0) < GAP_TRIES
+            ):
+                missing.append(day)
+            day += timedelta(days=1)
+        return missing
+
+    def last_full_day(self) -> tuple[date, float] | None:
+        """Most recent local day with all its hours present."""
+        days = self._hours_per_day()
         for day in sorted(days, reverse=True):
-            start = datetime.combine(day, datetime.min.time(), LOCAL_TZ)
-            # 23 or 25 hours on clock-change days
-            midnight_next = datetime.combine(day + timedelta(days=1), datetime.min.time(), LOCAL_TZ)
-            expected = round((midnight_next.timestamp() - start.timestamp()) / 3600)
-            if len(days[day]) >= expected:
+            if len(days[day]) >= self._day_length(day):
                 return day, round(sum(days[day]), 3)
         return None
 

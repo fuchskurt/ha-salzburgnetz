@@ -1,5 +1,5 @@
 import custom_components.salzburgnetz.sync  # noqa
-from datetime import datetime, timedelta
+from datetime import datetime
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 from pytest_homeassistant_custom_component.common import MockConfigEntry

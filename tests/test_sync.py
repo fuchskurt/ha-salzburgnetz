@@ -1,0 +1,412 @@
+"""The daily sync over many days, against a fake API and a real recorder."""
+
+import asyncio
+from datetime import date, datetime, timedelta
+from unittest.mock import patch
+
+import pytest
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+from pytest_homeassistant_custom_component.components.recorder.common import (
+    async_wait_recording_done,
+)
+
+from custom_components.salzburgnetz.api import (
+    LOCAL_TZ,
+    SalzburgNetzApi,
+    SalzburgNetzAuthError,
+    SalzburgNetzError,
+    SalzburgNetzRateLimited,
+)
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.statistics import statistics_during_period
+from homeassistant.util import dt as dt_util
+
+ZP = "AT0040000000000000000000002197186"
+STATUS = "sensor.zuhause_sync_status"
+DAY1 = date(2026, 3, 1)
+CONSUMPTION = "salzburgnetz:consumption_2197186"
+COST = "salzburgnetz:cost_2197186"
+
+
+class FakeApi:
+    """One row per hour with 1 kWh, up to `until`; `fail` maps a date to an error."""
+
+    def __init__(self, freezer):
+        self.freezer = freezer
+        self.requests = []
+        self.fail = {}
+        self.delay_days = 1
+        self.first_day = date(2000, 1, 1)
+        self.empty = None
+        self.hold = None
+
+    async def get(self, _api, start, end):
+        now = dt_util.now(LOCAL_TZ)
+        self.requests.append((now, start, end))
+        self.freezer.tick(1)  # answers take a moment
+        if self.hold:
+            await self.hold.wait()
+        if error := self.fail.get(now.date()):
+            raise error
+        if self.empty and self.empty(start, end):
+            return []
+        last = min(end, now.date() - timedelta(days=self.delay_days))
+        rows = []
+        day = max(start, self.first_day)
+        while day <= last:
+            t = datetime.combine(day, datetime.min.time(), LOCAL_TZ).timestamp()
+            stop = datetime.combine(
+                day + timedelta(days=1), datetime.min.time(), LOCAL_TZ
+            ).timestamp()
+            while t < stop:
+                local = datetime.fromtimestamp(t, LOCAL_TZ)
+                offset = local.utcoffset() // timedelta(hours=1)
+                rows.append(
+                    {"Datum": f"{day:%d.%m.%Y}", "Uhrzeit": f"{local:%H:%M}", "UTC": f"+{offset}", "Wert": "1"}
+                )
+                t += 3600
+            day += timedelta(days=1)
+        return rows
+
+    def on(self, day):
+        return [r for r in self.requests if r[0].date() == day]
+
+
+@pytest.fixture
+def api(freezer):
+    fake = FakeApi(freezer)
+
+    async def get(self, start, end):
+        return await fake.get(self, start, end)
+
+    with patch.object(SalzburgNetzApi, "async_get_profile", get):
+        yield fake
+
+
+@pytest.fixture
+def no_statistics():
+    """Skip writing statistics, for tests that only look at the sync itself."""
+    with patch("custom_components.salzburgnetz.sync.async_add_external_statistics"):
+        yield
+
+
+@pytest.fixture
+async def entry(recorder_mock, enable_custom_integrations, hass, freezer, api):
+    await hass.config.async_set_time_zone("Europe/Vienna")
+    await hass.config.async_update(currency="EUR")
+    freezer.move_to(datetime(2026, 3, 1, 9, 0, tzinfo=LOCAL_TZ))
+    entry = MockConfigEntry(
+        domain="salzburgnetz",
+        title="Zuhause",
+        unique_id=ZP,
+        data={"api_key": "x" * 20, "gpnr": "12345678", "zp": ZP},
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    yield entry
+    if hass.config_entries.async_get_entry(entry.entry_id):
+        await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def go(hass, freezer, when):
+    freezer.move_to(when)
+    async_fire_time_changed(hass, when)
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def start(hass, freezer):
+    """The catch-up 30 seconds after the first start."""
+    await go(hass, freezer, datetime(2026, 3, 1, 9, 1, tzinfo=LOCAL_TZ))
+
+
+async def days(hass, freezer, first, last):
+    """Run the daily sync, and the minutes after it, for each day."""
+    day = first
+    while day <= last:
+        noon = datetime.combine(day, datetime.min.time(), LOCAL_TZ)
+        await go(hass, freezer, noon.replace(hour=11, minute=40, second=0, microsecond=600000))
+        await go(hass, freezer, noon.replace(hour=11, minute=45))
+        day += timedelta(days=1)
+
+
+def missing(entry, until):
+    """Days without 24 (23, 25) hours, from the start of the history."""
+    sync = entry.runtime_data
+    sync.state.pop("gap_tries", None)
+    return sync._missing_days(sync.history_from(), until)
+
+
+async def stored(hass, stat_id):
+    await async_wait_recording_done(hass)
+    rows = await get_instance(hass).async_add_executor_job(
+        statistics_during_period, hass, dt_util.utc_from_timestamp(0), None,
+        {stat_id}, "hour", None, {"sum"},
+    )  # fmt: skip
+    return [r["sum"] for r in rows.get(stat_id, [])]
+
+
+@pytest.mark.usefixtures("no_statistics")
+async def test_normal_days(recorder_mock, hass, freezer, entry, api):
+    await start(hass, freezer)
+    assert [(s, e) for _, s, e in api.requests] == [(date(2025, 12, 2), DAY1)]
+    await days(hass, freezer, DAY1, date(2026, 3, 20))
+    assert len(api.on(DAY1)) == 3  # first download, then the normal run at 11:40
+    assert all(len(api.on(date(2026, 3, d))) <= 2 for d in range(2, 21))
+    assert entry.runtime_data.state["backfill_done"]
+    assert hass.states.get(STATUS).state == "ok"
+    assert missing(entry, date(2026, 3, 19)) == []
+
+
+async def test_sums_after_older_history_arrives(recorder_mock, hass, freezer, entry, api):
+    """Older hours shift the running total of all later ones."""
+    api.first_day = date(2025, 11, 20)
+    await start(hass, freezer)
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 2))
+    sums = await stored(hass, CONSUMPTION)
+    assert sums == [float(i + 1) for i in range(102 * 24)]
+
+
+@pytest.mark.parametrize("error", [SalzburgNetzError("HTTP 502"), RuntimeError("boom")])
+@pytest.mark.usefixtures("no_statistics")
+async def test_long_outage_is_filled_in(recorder_mock, hass, freezer, entry, api, error):
+    await start(hass, freezer)
+    for i in range(1, 31):
+        api.fail[DAY1 + timedelta(days=i)] = error
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 31))
+    assert "HTTP 502" in hass.states.get(STATUS).state or "RuntimeError" in hass.states.get(STATUS).state
+    await days(hass, freezer, date(2026, 4, 1), date(2026, 4, 1))
+    assert missing(entry, date(2026, 3, 31)) == []
+    assert len(api.on(date(2026, 4, 1))) == 2
+
+
+@pytest.mark.usefixtures("no_statistics")
+async def test_real_gap_is_not_requested_forever(recorder_mock, hass, freezer, entry, api):
+    """A hole the API can't fill is tried three times, then the history continues."""
+    hole = date(2025, 11, 1)
+    api.empty = lambda s, e: s <= hole <= e
+    await start(hass, freezer)
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 25))
+    assert sum(s <= hole <= e for _, s, e in api.requests) <= 4
+    # One empty answer doesn't end the history.
+    assert entry.runtime_data.history_from() < date(2023, 4, 1)
+    assert entry.runtime_data.state["backfill_done"]
+
+
+@pytest.mark.usefixtures("no_statistics")
+async def test_one_empty_answer_is_repaired(recorder_mock, hass, freezer, entry, api):
+    api.empty = lambda s, e: len(api.requests) == 3
+    await start(hass, freezer)
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 25))
+    assert missing(entry, date(2026, 3, 24)) == []
+
+
+@pytest.mark.usefixtures("no_statistics")
+async def test_meter_younger_than_three_years(recorder_mock, hass, freezer, entry, api):
+    api.first_day = date(2026, 1, 15)
+    await start(hass, freezer)
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 20))
+    assert entry.runtime_data.history_from() == api.first_day
+    assert entry.runtime_data.state["backfill_done"]
+    assert len(api.on(date(2026, 3, 20))) == 1
+
+
+@pytest.mark.usefixtures("no_statistics")
+async def test_rate_limit_continues_right_after_the_block(recorder_mock, hass, freezer, entry, api):
+    await start(hass, freezer)
+    day = date(2026, 3, 2)
+    api.fail[day] = SalzburgNetzRateLimited(timedelta(hours=24))
+    await days(hass, freezer, day, day)
+    assert len(api.on(day)) == 1
+    assert "daily request limit" in hass.states.get(STATUS).state
+    # A restart in between keeps the block and the planned run.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await days(hass, freezer, date(2026, 3, 3), date(2026, 3, 3))
+    assert len(api.on(date(2026, 3, 3))) == 2
+    assert hass.states.get(STATUS).state == "ok"
+
+
+@pytest.mark.usefixtures("no_statistics")
+async def test_endless_block_from_older_version_is_ignored(recorder_mock, hass, freezer, entry, api):
+    await start(hass, freezer)
+    entry.runtime_data.state["blocked_until"] = "2036-01-01T00:00:00+00:00"
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 2))
+    assert len(api.on(date(2026, 3, 2))) == 2
+
+
+@pytest.mark.usefixtures("no_statistics")
+async def test_status_without_data(recorder_mock, hass, freezer, entry, api):
+    assert hass.states.get(STATUS).state == "waiting for first sync"
+    api.empty = lambda s, e: True
+    await start(hass, freezer)
+    assert hass.states.get(STATUS).state == "no data received yet"
+    api.empty = None
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 2))
+    assert hass.states.get(STATUS).state == "ok"
+    api.delay_days = 30
+    await days(hass, freezer, date(2026, 3, 3), date(2026, 3, 7))
+    assert hass.states.get(STATUS).state == "no new data since 02.03.2026"
+
+
+async def test_reload_and_removal_during_a_request(
+    recorder_mock, hass, hass_storage, freezer, entry, api
+):
+    api.hold = asyncio.Event()
+    when = datetime(2026, 3, 1, 9, 1, tzinfo=LOCAL_TZ)
+    freezer.move_to(when)
+    async_fire_time_changed(hass, when)
+    await hass.async_block_till_done()
+    assert len(api.requests) == 1
+    old = entry.runtime_data
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert not old._running and entry.runtime_data is not old
+
+    when += timedelta(minutes=2)
+    freezer.move_to(when)
+    async_fire_time_changed(hass, when)
+    await hass.async_block_till_done()
+    assert len(api.requests) == 2
+    await hass.config_entries.async_remove(entry.entry_id)
+    api.hold.set()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert f"salzburgnetz.{entry.entry_id}" not in hass_storage
+    assert await stored(hass, CONSUMPTION) == []
+
+
+async def test_statistics_are_restored(recorder_mock, hass, freezer, entry, api):
+    await start(hass, freezer)
+    before = await stored(hass, CONSUMPTION)
+    assert len(before) == 89 * 24
+    get_instance(hass).async_clear_statistics([CONSUMPTION])
+    assert await stored(hass, CONSUMPTION) == []
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert await stored(hass, CONSUMPTION) == before
+    # Nothing to do: nothing is written.
+    with patch("custom_components.salzburgnetz.sync.async_add_external_statistics") as write:
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert not write.called
+
+
+async def options(hass, entry, **values):
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        form["flow_id"], {"cap_year": 2026, **values}
+    )
+    assert result["type"] == "create_entry"
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+async def test_price_corrections(recorder_mock, hass, freezer, entry, api):
+    await start(hass, freezer)
+    await options(hass, entry, price=20, price_from="2026-02-01")
+    assert len(await stored(hass, COST)) == 28 * 24
+
+    # Same price with a later date: the date was wrong, earlier costs disappear.
+    await options(hass, entry, price=20, price_from="2026-02-15")
+    costs = await stored(hass, COST)
+    assert len(costs) == 14 * 24 and costs[0] == pytest.approx(0.2)
+
+    # A new price leaves the earlier hours alone.
+    await options(hass, entry, price=30, price_from="2026-02-28")
+    costs = await stored(hass, COST)
+    assert costs[-1] == pytest.approx(13 * 24 * 0.2 + 24 * 0.3)
+
+    # Without a price, imported costs stay and nothing is added.
+    await options(hass, entry)
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 2))
+    assert await stored(hass, COST) == costs
+
+    # Starting over forgets the earlier prices, once.
+    await options(hass, entry, price=10, price_from="2026-02-28", price_reset=True)
+    assert len(await stored(hass, COST)) == 48
+    await options(hass, entry, price=40, price_from="2026-03-01")
+    costs = await stored(hass, COST)
+    assert costs[-1] == pytest.approx(24 * 0.1 + 24 * 0.4)
+
+
+@pytest.mark.parametrize(
+    ("value", "unit", "price"),
+    [("30.5", "ct/kWh", 0.305), ("85", "EUR/MWh", 0.085), ("-0.02", "EUR/kWh", -0.02),
+     ("30.5", "EUR/kWh", None), ("nan", "EUR/kWh", None), ("21", "°C", None)],
+)  # fmt: skip
+async def test_price_sensor_units(recorder_mock, hass, freezer, entry, api, value, unit, price):
+    await start(hass, freezer)
+    hass.states.async_set("sensor.price", value, {"unit_of_measurement": unit, "valid_from": "2026-02-28"})
+    await options(hass, entry, price_entity="sensor.price")
+    costs = await stored(hass, COST)
+    problem = hass.states.get(STATUS).attributes["price_problem"]
+    if price is None:
+        assert costs == [] and problem
+    else:
+        assert costs[0] == pytest.approx(price) and problem is None
+
+
+@pytest.mark.usefixtures("no_statistics")
+async def test_rejected_key(recorder_mock, hass, freezer, entry, api):
+    await start(hass, freezer)
+    api.fail[date(2026, 3, 2)] = SalzburgNetzAuthError("HTTP 401")
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 2))
+    assert "API key rejected" in hass.states.get(STATUS).state
+    (flow,) = hass.config_entries.flow.async_progress()
+    assert flow["step_id"] == "reauth_confirm"
+
+    api.fail.clear()
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {"api_key": "y" * 20, "gpnr": "12345678"}
+    )
+    assert result["reason"] == "reauth_successful"
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await go(hass, freezer, datetime(2026, 3, 2, 11, 50, tzinfo=LOCAL_TZ))
+    assert entry.data["api_key"] == "y" * 20
+    assert hass.states.get(STATUS).state == "ok"
+    assert not hass.config_entries.flow.async_progress()
+
+
+@pytest.mark.usefixtures("no_statistics")
+async def test_reconfigure_settles_rejected_key(recorder_mock, hass, freezer, entry, api):
+    """Key and customer number via Reconfigure; the open request for a key closes."""
+    await start(hass, freezer)
+    api.fail[date(2026, 3, 2)] = SalzburgNetzAuthError("HTTP 401")
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 2))
+    api.fail.clear()
+    form = await entry.start_reconfigure_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        form["flow_id"], {"api_key": "z" * 20, "gpnr": "2"}
+    )
+    assert result["errors"] == {"gpnr": "invalid_gpnr"}
+    result = await hass.config_entries.flow.async_configure(
+        form["flow_id"], {"api_key": "z" * 20, "gpnr": "1 765 4321"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert entry.data["gpnr"] == "17654321"
+    await go(hass, freezer, datetime(2026, 3, 2, 11, 50, tzinfo=LOCAL_TZ))
+    assert hass.states.get(STATUS).state == "ok"
+    assert not hass.config_entries.flow.async_progress()
+
+
+@pytest.mark.usefixtures("no_statistics")
+async def test_corrected_customer_number_downloads_again(recorder_mock, hass, freezer, entry, api):
+    api.empty = lambda s, e: True
+    await start(hass, freezer)
+    api.empty = None
+    hass.config_entries.async_update_entry(entry, data={**entry.data, "gpnr": "17654321"})
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    await go(hass, freezer, datetime(2026, 3, 1, 9, 5, tzinfo=LOCAL_TZ))
+    assert hass.states.get(STATUS).state == "ok"
+
+
+async def test_setup_form_has_neutral_name(recorder_mock, hass, entry):
+    form = await hass.config_entries.flow.async_init("salzburgnetz", context={"source": "user"})
+    result = await hass.config_entries.flow.async_configure(
+        form["flow_id"],
+        {"api_key": "x" * 20, "gpnr": "12345678", "zp": ZP[:-1] + "7"},
+    )
+    assert result["title"] == "Salzburg Netz"

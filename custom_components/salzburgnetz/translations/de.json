@@ -12,10 +12,19 @@
         }
       },
       "reconfigure": {
-        "title": "Neuer API-Schlüssel",
-        "description": "Füge einen neuen Schlüssel aus dem Serviceportal der Salzburg Netz ein.",
+        "title": "Zugang ändern",
+        "description": "Füge einen neuen Schlüssel aus dem Serviceportal der Salzburg Netz ein oder korrigiere die Kundennummer.",
         "data": {
-          "api_key": "API-Schlüssel"
+          "api_key": "API-Schlüssel",
+          "gpnr": "Kundennummer (GPNR, 8 Ziffern)"
+        }
+      },
+      "reauth_confirm": {
+        "title": "API-Schlüssel abgelehnt",
+        "description": "Die Salzburg Netz hat den API-Schlüssel abgelehnt. Erstelle im Serviceportal einen neuen (Kundenkonto → Mein Benutzerkonto → API Schlüssel) und füge ihn hier ein.",
+        "data": {
+          "api_key": "API-Schlüssel",
+          "gpnr": "Kundennummer (GPNR, 8 Ziffern)"
         }
       }
     },
@@ -26,7 +35,8 @@
     },
     "abort": {
       "already_configured": "Dieser Zählpunkt ist bereits eingerichtet.",
-      "reconfigure_successful": "Der neue API-Schlüssel ist gespeichert."
+      "reconfigure_successful": "Die neuen Zugangsdaten sind gespeichert.",
+      "reauth_successful": "Die neuen Zugangsdaten sind gespeichert."
     }
   },
   "entity": {
@@ -56,7 +66,11 @@
           "price_entity": "Oder: Preissensor (pro kWh)",
           "cap_year": "Preisdeckel: Kalenderjahr",
           "cap_kwh": "Preisdeckel: kWh pro Jahr",
-          "cap_discount": "Preisdeckel: Rabatt pro kWh inkl. USt"
+          "cap_discount": "Preisdeckel: Rabatt pro kWh inkl. USt",
+          "price_reset": "Frühere Preise verwerfen und alle Kosten neu berechnen"
+        },
+        "data_description": {
+          "price_reset": "Einschalten, wenn ein früherer Preis falsch war. Alle importierten Kosten werden gelöscht und mit dem Preis oben neu berechnet."
         }
       }
     },

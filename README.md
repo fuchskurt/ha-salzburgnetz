@@ -3,9 +3,9 @@
 This integration brings the 15-minute values from your Salzburg Netz smart meter into the Home Assistant **Energy dashboard**. It uses the official API of the Salzburg Netz service portal.
 
 - Once a day at 11:40 it downloads the last 14 days. Salzburg Netz updates the data once a day, and it is mostly complete by 10–12h.
-- It then fills in older history, one 90-day piece per day, back to the 3 years the API offers. Expect about 12 days until the history is complete.
+- It then fills in older history, one 90-day piece per day, back to the 3 years the API offers. Days missing after a longer outage are fetched the same way first. Expect about 12 days until the history is complete.
 - The 15-minute values are added up per hour, which is the level the Energy dashboard stores.
-- It makes at most 2 requests a day, so it stays well inside the API's small daily limit. If Salzburg Netz still says "too many requests", it waits as long as the API asks and never retries in a loop.
+- It makes at most 2 requests a day, so it stays well inside the API's small daily limit. If Salzburg Netz still says "too many requests", it waits as long as the API asks (at most 24 hours), then tries once more.
 - The data arrives a day late. For live power you need a reader on the meter's customer port.
 
 ## What you need
@@ -52,11 +52,12 @@ The integration can also import the cost of every hour:
 3. If the first kWh of a calendar year are cheaper (price cap, *Preisdeckel*), also enter the year, the number of kWh and the discount per kWh. → **Submit**.
 4. A statistic **… cost** (in your Home Assistant currency) appears. Add it in the Energy configuration as described above.
 
-When your price changes, enter the new price with its new start date. Hours before that date keep the old price.
+When your price changes, enter the new price with its new start date. Hours before that date keep the old price. To correct a wrong start date, enter the same price with the right date. If an earlier price itself was wrong, turn on **Forget earlier prices and recalculate all costs**. If you remove the price, costs already imported stay and no new ones are added.
 
 The price cap counts your consumption from 1 January and applies the discount until the kWh are used up. For a new year, open **Configure** again and enter that year; earlier years are kept. Years without an entry get the normal price.
 
 How the price of a sensor is applied:
+- The unit can be per kWh or per MWh, in euros or cents (`EUR/kWh`, `ct/kWh`, `EUR/MWh`). Without a unit it counts as euros per kWh. Prices that can't be right (more than 5 per kWh, or an unknown unit) are ignored and shown as `price_problem` on the Sync status sensor. Negative prices are fine.
 - If the price sensor has a `valid_from` attribute (a date like `2026-09-01`), the price counts from the start of that day, also for hours already imported. When a new price arrives with a later `valid_from`, the earlier price stays for the hours before it.
 - Without `valid_from`, a new price counts from the hour it changes.
 - Hours before the first known price get no cost. If the price sensor is unavailable, the last known prices are kept.
@@ -70,13 +71,15 @@ A price sensor can also bring the cap along in a `deckel` attribute, which wins 
 | Last full day | kWh of the most recent complete day (date in the attributes) |
 | Data until | Time of the newest value received |
 | Price cap remaining | kWh left at the capped price this year (used kWh and when the cap was reached in the attributes). Unknown without a cap |
-| Sync status | `ok`, or what went wrong. The attributes show how far back the history goes and whether it is complete |
+| Sync status | `ok`, or what went wrong, for example when no new data has arrived for 4 days. The attributes show how far back the history goes and whether it is complete |
 
 These sensors are only for information. The Energy dashboard reads the hourly statistics directly.
 
 ## When the key expires
 
-Keys are valid for up to 2 years. When Salzburg Netz rejects the key, you get a notification and Sync status says *API key rejected*. Create a new key in the portal, then go to Settings → Devices & services → Salzburg Netz → ⋮ → **Reconfigure** and paste it. It downloads again within a minute.
+Keys are valid for up to 2 years. When Salzburg Netz rejects the key, Home Assistant asks for a new one under Settings → Devices & services, and Sync status says *API key rejected*. Create a new key in the portal and paste it there. It downloads again within a minute and fills in the days it missed.
+
+You can also change the key or the customer number at any time: Salzburg Netz → ⋮ → **Reconfigure**.
 
 ## Notes
 

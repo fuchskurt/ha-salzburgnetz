@@ -14,6 +14,17 @@ from homeassistant.util.yaml import load_yaml
 
 TZ = ZoneInfo("Europe/Vienna")
 ZP = "AT0040000000000000000000002197186"
+
+
+def cost_writes(write):
+    """Rows of every cost import (consumption is written too)."""
+    return [
+        c.args[2]
+        for c in write.call_args_list
+        if c.args[1]["statistic_id"].startswith("salzburgnetz:cost_")
+    ]
+
+
 JAN1 = int(datetime(2027, 1, 1, tzinfo=TZ).timestamp())
 H = 3600
 
@@ -45,7 +56,7 @@ async def test_example_template(
     await hass.config.async_update(currency="EUR", time_zone="Europe/Vienna")
     config = load_yaml(str(Path(__file__).parents[1] / "examples/strompreis.yaml"))
     assert await async_setup_component(hass, "template", config)
-    await hass.async_block_till_done()
+    await hass.async_block_till_done(wait_background_tasks=True)
 
     entry = MockConfigEntry(
         domain="salzburgnetz",
@@ -66,8 +77,8 @@ async def test_example_template(
         "custom_components.salzburgnetz.sync.async_add_external_statistics"
     ) as write:
         assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
-    rows = write.call_args.args[2]
+        await hass.async_block_till_done(wait_background_tasks=True)
+    rows = cost_writes(write)[-1]
     full = 0.30353
     assert rows[0]["state"] == pytest.approx(1499 * (full - 0.0828), abs=1e-5)
     assert rows[1]["state"] == pytest.approx(2 * full - 0.0828, abs=1e-5)
@@ -104,7 +115,7 @@ async def test_price_and_cap_from_options_dialog(
     async def submit(**values):
         form = await hass.config_entries.options.async_init(entry.entry_id)
         result = await hass.config_entries.options.async_configure(form["flow_id"], values)
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
         return result
 
     cap = {"cap_year": 2027, "cap_kwh": 1500, "cap_discount": 8.28}
@@ -113,8 +124,8 @@ async def test_price_and_cap_from_options_dialog(
         "custom_components.salzburgnetz.sync.async_add_external_statistics"
     ) as write:
         assert await hass.config_entries.async_setup(entry.entry_id)
-        await hass.async_block_till_done()
-        assert not write.called
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert not cost_writes(write)
 
         for bad, field in (
             ({**price, **cap, "price_entity": "sensor.x"}, "base"),
@@ -126,7 +137,7 @@ async def test_price_and_cap_from_options_dialog(
             assert result["type"] == "form" and field in result["errors"]
 
         assert (await submit(**price, **cap))["type"] == "create_entry"
-        rows = write.call_args.args[2]
+        rows = cost_writes(write)[-1]
         assert [r["state"] for r in rows] == pytest.approx(
             [1499 * 0.22073, 0.22073 + 0.30353], abs=1e-5
         )
@@ -136,11 +147,11 @@ async def test_price_and_cap_from_options_dialog(
         await submit(
             price=32, price_from="2028-01-01", cap_year=2028, cap_kwh=1000, cap_discount=5
         )
-        assert write.call_args.args[2] == rows
+        assert cost_writes(write)[-1] == rows
         assert set(entry.options["caps"]) == {"2027", "2028"}
 
         # Empty cap fields remove the cap of that year only.
         await submit(price=32, price_from="2028-01-01", cap_year=2027)
         assert set(entry.options["caps"]) == {"2028"}
-        assert write.call_args.args[2][0]["state"] == pytest.approx(1499 * 0.30353)
+        assert cost_writes(write)[-1][0]["state"] == pytest.approx(1499 * 0.30353)
     await hass.config_entries.async_unload(entry.entry_id)
