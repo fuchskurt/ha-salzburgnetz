@@ -44,15 +44,18 @@ from .cost import (
     Timeline,
     add_price,
     cap_usage,
+    capped_price,
     caps_as_dict,
     cost_rows,
+    entry_at,
+    hour_price,
     parse_caps,
-    price_at,
     price_factor,
     valid_from_timestamp,
 )
 from .const import (
     ATTR_BASE_PRICE,
+    ATTR_NIGHT_PRICE,
     BACKFILL_CHUNKS_PER_DAY,
     CHUNK_DAYS,
     CONF_API_KEY,
@@ -61,6 +64,7 @@ from .const import (
     CONF_PRICE,
     CONF_PRICE_ENTITY,
     CONF_PRICE_FROM,
+    CONF_PRICE_NIGHT,
     CONF_PRICE_RESET,
     CONF_ZP,
     DOMAIN,
@@ -446,20 +450,22 @@ class SalzburgNetzSync:
         if (cents := self.entry.options.get(CONF_PRICE)) is None:
             self._forget_typed_price()
             return
-        price = cents / 100
+        night = self.entry.options.get(CONF_PRICE_NIGHT)
+        tariff = [round(c / 100, 8) for c in (cents, night) if c is not None]
         start = valid_from_timestamp(
             self.entry.options.get(CONF_PRICE_FROM), self._now_hour(), LOCAL_TZ
         )
         old = self.state.get("typed_price")
-        if old == [start, price]:
+        new = [start, *tariff]
+        if old == new:
             return
-        if old and old[1] == price:
-            # Same price, other date: the date was corrected, it isn't a new price. Go
+        if old and (old[1:] == tariff or old[0] == start):
+            # Only the date or only the price differs: a correction, not a new price. Go
             # back to the prices before it, because a date too early replaced some.
             self.prices = self.state.get("prices_before_typed", [])
-        self.state["prices_before_typed"] = [p for p in self.prices if p != [start, price]]
-        self.prices, _ = add_price(self.prices, start, price)
-        self.state["typed_price"] = [start, price]
+        self.state["prices_before_typed"] = [p for p in self.prices if p[0] != start]
+        self.prices, _ = add_price(self.prices, start, *tariff)
+        self.state["typed_price"] = new
 
     @callback
     def _forget_typed_price(self) -> None:
@@ -572,7 +578,8 @@ class SalzburgNetzSync:
         start = valid_from_timestamp(
             state.attributes.get("valid_from"), self._now_hour(), LOCAL_TZ
         )
-        self.prices, changed = add_price(self.prices, start, price)
+        night = state.attributes.get(ATTR_NIGHT_PRICE) if ATTR_BASE_PRICE in state.attributes else None
+        self.prices, changed = add_price(self.prices, start, price, night)
         caps = parse_caps(state.attributes.get("deckel"))
         if caps != self._sensor_caps:
             self._sensor_caps = caps
@@ -691,16 +698,19 @@ class SalzburgNetzSync:
     def current_price(self) -> dict[str, Any] | None:
         """Price per kWh right now, or None without one."""
         now = dt_util.utcnow().timestamp()
-        if not self._has_price_source or (base := price_at(self.prices, now)) is None:
+        if not self._has_price_source or (entry := entry_at(self.prices, now)) is None:
             return None
         cap = self.cap_status()
         discount = self.caps[dt_util.now(LOCAL_TZ).year][1] if cap and cap["rest"] > 0 else 0.0
-        since = max(start for start, _ in self.prices if start <= now)
+        price = hour_price(entry, now, LOCAL_TZ)
+        if discount:
+            price = capped_price(entry, now, discount, LOCAL_TZ)
         return {
-            "price": round(base - discount, 5),
-            ATTR_BASE_PRICE: base,
+            "price": round(price, 5),
+            ATTR_BASE_PRICE: entry[1],
+            ATTR_NIGHT_PRICE: entry[2] if len(entry) > 2 else None,
             "im_deckel": bool(discount),
-            "valid_from": datetime.fromtimestamp(since, LOCAL_TZ).isoformat(),
+            "valid_from": datetime.fromtimestamp(entry[0], LOCAL_TZ).isoformat(),
             "deckel": caps_as_dict(self.caps),
         }
 

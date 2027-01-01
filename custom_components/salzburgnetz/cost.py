@@ -9,10 +9,30 @@ from bisect import bisect_right
 from datetime import date, datetime, tzinfo
 
 # A price timeline is a list of [valid_from_timestamp, price_per_kwh], sorted by time.
+# A tariff with a night price has it as a third value.
 Timeline = list[list[float]]
 
 # Yearly price caps: {year: (kWh per calendar year, discount per kWh)}.
 Caps = dict[int, tuple[float, float]]
+
+
+# Night hours in local time (Salzburg AG: 22:00 to 06:00).
+NIGHT_FROM = 22
+NIGHT_TO = 6
+
+
+def hour_price(entry: list[float], hour: float, tz: tzinfo | None) -> float:
+    """Price of a timeline entry at a time of day."""
+    if len(entry) > 2:
+        local = datetime.fromtimestamp(hour, tz).hour
+        if local >= NIGHT_FROM or local < NIGHT_TO:
+            return entry[2]
+    return entry[1]
+
+
+def capped_price(entry: list[float], hour: float, discount: float, tz: tzinfo | None) -> float:
+    """Price within the cap: the discounted day price, which also applies at night."""
+    return min(entry[1] - discount, hour_price(entry, hour, tz))
 
 
 def parse_caps(value: object) -> Caps:
@@ -84,27 +104,30 @@ def valid_from_timestamp(valid_from: object, fallback: float, tz: tzinfo) -> flo
     return fallback
 
 
-def add_price(timeline: Timeline, start: float, price: float) -> tuple[Timeline, float | None]:
+def add_price(
+    timeline: Timeline, start: float, price: float, night: float | None = None
+) -> tuple[Timeline, float | None]:
     """Insert or replace a price. Returns the new timeline and the first changed time.
 
     A price that starts earlier than prices already known replaces those later ones
     (the supplier corrected or back-dated it). Returns None as changed time when the
     timeline already says exactly this.
     """
+    entry = [start, price] if night is None else [start, price, night]
     kept = [p for p in timeline if p[0] < start]
-    if len(kept) == len(timeline) and kept and kept[-1][1] == price:
+    if len(kept) == len(timeline) and kept and kept[-1][1:] == entry[1:]:
         return timeline, None  # same price simply continues
-    new = kept + [[start, price]]
+    new = kept + [entry]
     if new == timeline:
         return timeline, None
     return new, start
 
 
-def price_at(timeline: Timeline, hour: float) -> float | None:
-    """Price valid at a given hour start, or None before the first known price."""
+def entry_at(timeline: Timeline, hour: float) -> list[float] | None:
+    """Timeline entry valid at a given time, or None before the first known price."""
     starts = [p[0] for p in timeline]
     i = bisect_right(starts, hour) - 1
-    return timeline[i][1] if i >= 0 else None
+    return timeline[i] if i >= 0 else None
 
 
 def cost_rows(
@@ -127,20 +150,22 @@ def cost_rows(
     rows: list[tuple[int, float, float]] = []
     current = -1  # index of the price that applies, moves along with the hours
     for hour in sorted(hours):
-        discount = 0.0
+        capped = discount = 0.0
         if caps:
             year = datetime.fromtimestamp(hour, tz).year
             if year in caps:
-                limit, per_kwh = caps[year]
+                limit, discount = caps[year]
                 before = used.get(year, 0.0)
                 used[year] = before + hours[hour]
-                discount = min(hours[hour], max(0.0, limit - before)) * per_kwh
+                capped = min(hours[hour], max(0.0, limit - before))
         while current + 1 < len(timeline) and timeline[current + 1][0] <= hour:
             current += 1
         if current < 0:
             continue
-        price = timeline[current][1]
-        cost = hours[hour] * price - discount
+        entry = timeline[current]
+        cost = (hours[hour] - capped) * hour_price(entry, hour, tz)
+        if capped:
+            cost += capped * capped_price(entry, hour, discount, tz)
         total += cost
         if hour >= from_hour:
             rows.append((hour, round(cost, 6), round(total, 6)))

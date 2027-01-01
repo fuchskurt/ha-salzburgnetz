@@ -13,6 +13,8 @@ CONF_PRICE_ENTITY = "price_entity"
 # Optional, instead of a sensor: a price typed in by hand (cents per kWh, gross).
 CONF_PRICE = "price"
 CONF_PRICE_FROM = "price_from"
+# Optional: cheaper price at night, for tariffs such as Strom Wärme 24.
+CONF_PRICE_NIGHT = "price_night"
 # Time at which the user last asked to forget all earlier prices.
 CONF_PRICE_RESET = "price_reset"
 # Optional: the first kWh of a calendar year are cheaper. Options keep every
@@ -20,6 +22,7 @@ CONF_PRICE_RESET = "price_reset"
 CONF_CAPS = "caps"
 # Attribute of our own price sensor: the price without the cap's discount.
 ATTR_BASE_PRICE = "normalpreis"
+ATTR_NIGHT_PRICE = "nachtpreis"
 CONF_CAP_YEAR = "cap_year"
 CONF_CAP_KWH = "cap_kwh"
 CONF_CAP_DISCOUNT = "cap_discount"

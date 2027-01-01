@@ -8,11 +8,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from homeassistant.components.sensor import (
-    SensorDeviceClass,
-    SensorEntity,
-    SensorStateClass,
-)
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.const import EntityCategory, UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
@@ -126,9 +122,12 @@ class CapRemainingSensor(_Base):
 
 
 class CurrentPriceSensor(_Base):
-    """Price per kWh now, including the cap. Usable wherever a price sensor can be chosen."""
+    """Price per kWh now, including the cap. Usable wherever a price sensor can be chosen.
 
-    _attr_state_class = SensorStateClass.MEASUREMENT
+    No state_class: with one, the Energy dashboard offers this sensor as the statistic
+    for the total costs, where it is an error. The cost statistic belongs there.
+    """
+
     _attr_suggested_display_precision = 4
     _attr_icon = "mdi:cash"
 

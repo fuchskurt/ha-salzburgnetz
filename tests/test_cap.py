@@ -223,6 +223,7 @@ async def test_two_metering_points(
         current = hass.states.get(f"sensor.{slug}_current_electricity_price")
         assert float(current.state) == pytest.approx(price / 100)
         assert current.attributes["unit_of_measurement"] == "EUR/kWh"
+        assert "state_class" not in current.attributes
 
     form = await hass.config_entries.flow.async_init(
         "salzburgnetz", context={"source": "user"}
@@ -285,6 +286,14 @@ async def test_current_price_sensor(
         assert float(boiler.state) == pytest.approx(0.30)
         assert cost_writes(write)[-1][0]["state"] == pytest.approx(1600 * 0.3 - 1500 * 0.08)
 
+        # A night price is taken over as well.
+        hass.config_entries.async_update_entry(
+            entries[0], options={**options[0], "price_night": 25}
+        )
+        assert await hass.config_entries.async_reload(entries[0].entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+        assert entries[1].runtime_data.prices[-1][1:] == [0.3, 0.25]
+
         # A meter can't be its own price source.
         form = await hass.config_entries.options.async_init(entries[0].entry_id)
         with pytest.raises(InvalidData):
@@ -293,10 +302,10 @@ async def test_current_price_sensor(
                 {"cap_year": 2027, "price_entity": price.format("zuhause")},
             )
 
-        # The new year has no cap.
+        # The new year has no cap, and midnight is at the night price.
         freezer.move_to("2028-01-01T00:00:01+01:00")
         async_fire_time_changed(hass)
         await hass.async_block_till_done()
-        assert float(hass.states.get(price.format("zuhause")).state) == pytest.approx(0.30)
+        assert float(hass.states.get(price.format("zuhause")).state) == pytest.approx(0.25)
     for entry in entries:
         await hass.config_entries.async_unload(entry.entry_id)

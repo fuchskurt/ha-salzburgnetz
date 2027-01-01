@@ -44,7 +44,7 @@ Add the integration again for each metering point, for example one for a boiler 
 
 1. Settings → Dashboards → **Energy** (or the Energy dashboard → ⋮ → Energy configuration).
 2. Under **Electricity grid** → **Add consumption** → choose **St. Gilgen consumption**. It is listed among the statistics, not as a normal sensor.
-3. Optional: costs. Because the data is imported a day late, Home Assistant doesn't accept a price sensor or a fixed price here. Instead, let this integration import the costs (next section) and choose **Use a statistic tracking the total costs** → **St. Gilgen cost**.
+3. Optional: costs. Because the data is imported a day late, Home Assistant doesn't accept a price sensor or a fixed price here. Instead, let this integration import the costs (next section) and choose **Use a statistic tracking the total costs** → **St. Gilgen cost**. Don't choose the sensor *Current electricity price* there: it is a price per kWh, not the costs. The cost statistic appears once you have entered a price.
 4. **Save**. Yesterday and earlier show up right away. Today stays empty until tomorrow after 11:40.
 
 ## Costs (optional)
@@ -55,6 +55,8 @@ The integration can also import the cost of every hour:
 2. Type in your **price per kWh** in cents, including VAT, and the date it applies from. Or choose a **price sensor**, for example one read from your bookkeeping app.
 3. If the first kWh of a calendar year are cheaper (price cap, *Preisdeckel*), also enter the year, the number of kWh and the discount per kWh. → **Submit**.
 4. A statistic **… cost** (in your Home Assistant currency) appears. Add it in the Energy configuration as described above.
+
+If your tariff has a cheaper night price (Strom Wärme 24), also enter the **night price**. It applies from 22:00 to 06:00, and the first price is then the day price. Enter the cap's discount compared to the day price: within the cap, day and night cost the same.
 
 When your price changes, enter the new price with its new start date. Hours before that date keep the old price. To correct a wrong start date, enter the same price with the right date. If an earlier price itself was wrong, turn on **Forget earlier prices and recalculate all costs**. If you remove the price, costs already imported stay and no new ones are added.
 

@@ -527,3 +527,36 @@ async def test_reset_needs_a_date(recorder_mock, hass, freezer, entry, api):
             form["flow_id"], {"cap_year": 2026, "price_reset": True, **source}
         )
         assert result["errors"] == {"price_reset": "reset_needs_date"}
+
+
+async def test_night_price_in_dialog(recorder_mock, hass, freezer, entry, api):
+    """Boiler tariff: day and night price, added later and corrected."""
+    await start(hass, freezer)
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        form["flow_id"], {"cap_year": 2026, "price_night": 20}
+    )
+    assert result["errors"] == {"price_night": "night_needs_price"}
+
+    price = {"price": 30, "price_from": "2026-02-01"}
+    await options(hass, entry, **price)
+    await options(hass, entry, **price, price_night=20)
+    costs = await stored(hass, COST)
+    assert costs[-1] == pytest.approx(28 * (16 * 0.3 + 8 * 0.2))
+
+    sensor = "sensor.zuhause_current_electricity_price"
+    assert float(hass.states.get(sensor).state) == 0.3
+    await go(hass, freezer, datetime(2026, 3, 1, 22, 0, tzinfo=LOCAL_TZ))
+    assert float(hass.states.get(sensor).state) == 0.2
+    await go(hass, freezer, datetime(2026, 3, 2, 6, 0, tzinfo=LOCAL_TZ))
+    assert float(hass.states.get(sensor).state) == 0.3
+
+    # Only the start date is corrected.
+    await options(hass, entry, price=30, price_night=20, price_from="2026-02-15")
+    assert len(await stored(hass, COST)) == 14 * 24
+
+    # A plain restart changes nothing.
+    with patch("custom_components.salzburgnetz.sync.async_add_external_statistics") as write:
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert not write.called
