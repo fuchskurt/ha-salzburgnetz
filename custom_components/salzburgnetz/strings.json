@@ -36,7 +36,8 @@
     "abort": {
       "already_configured": "This metering point is already set up.",
       "reconfigure_successful": "The new access data is saved.",
-      "reauth_successful": "The new access data is saved."
+      "reauth_successful": "The new access data is saved.",
+      "same_ending": "A metering point with the same last 7 characters is already set up. Their statistics would get mixed up."
     }
   },
   "entity": {

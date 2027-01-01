@@ -36,7 +36,8 @@
     "abort": {
       "already_configured": "Dieser Zählpunkt ist bereits eingerichtet.",
       "reconfigure_successful": "Die neuen Zugangsdaten sind gespeichert.",
-      "reauth_successful": "Die neuen Zugangsdaten sind gespeichert."
+      "reauth_successful": "Die neuen Zugangsdaten sind gespeichert.",
+      "same_ending": "Ein Zählpunkt mit denselben letzten 7 Zeichen ist bereits eingerichtet. Die Statistiken würden sich vermischen."
     }
   },
   "entity": {

@@ -36,6 +36,10 @@ From the Salzburg Netz service portal:
 2. Fill in the Name (e.g. "St. Gilgen"), API key, customer number and metering point → **Submit**.
 3. Within a minute it downloads the last 90 days. Check the **St. Gilgen Sync status** sensor: it should say `ok`.
 
+### More than one metering point
+
+Add the integration again for each metering point, for example one for a boiler with its own meter. Give each a different name. The API key and customer number can be the same. Each metering point has its own sensors and statistics, and its own price and price cap under **Configure**. They share the daily limit of your account.
+
 ## Add it to the Energy dashboard
 
 1. Settings → Dashboards → **Energy** (or the Energy dashboard → ⋮ → Energy configuration).

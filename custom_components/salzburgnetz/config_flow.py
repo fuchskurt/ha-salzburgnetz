@@ -92,6 +92,12 @@ class SalzburgNetzConfigFlow(ConfigFlow, domain=DOMAIN):
             if not (errors := _check(data)):
                 await self.async_set_unique_id(data[CONF_ZP])
                 self._abort_if_unique_id_configured()
+                # Statistics are named after the last characters of the metering point.
+                if any(
+                    entry.data[CONF_ZP][-7:].lower() == data[CONF_ZP][-7:].lower()
+                    for entry in self._async_current_entries()
+                ):
+                    return self.async_abort(reason="same_ending")
                 title = data.pop(CONF_NAME) or DEFAULT_NAME
                 return self.async_create_entry(title=title, data=data)
         return self.async_show_form(

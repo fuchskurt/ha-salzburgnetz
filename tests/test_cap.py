@@ -155,3 +155,75 @@ async def test_price_and_cap_from_options_dialog(
         assert set(entry.options["caps"]) == {"2028"}
         assert cost_writes(write)[-1][0]["state"] == pytest.approx(1499 * 0.30353)
     await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_two_metering_points(
+    recorder_mock, enable_custom_integrations, hass, hass_storage, freezer
+):
+    """Household and boiler: own price, own cap, own statistics."""
+    freezer.move_to("2027-01-02T12:00:00+01:00")
+    await hass.config.async_update(currency="EUR", time_zone="Europe/Vienna")
+    hours = {str(JAN1): 1499.0, str(JAN1 + H): 2.0}
+    meters = {
+        "Zuhause": (ZP, 30.353, 8.28),
+        "Boiler": (ZP[:-7] + "7654321", 26.861, 7.08),
+    }
+    entries = []
+    with patch(
+        "custom_components.salzburgnetz.sync.async_add_external_statistics"
+    ) as write:
+        for name, (zp, price, discount) in meters.items():
+            form = await hass.config_entries.flow.async_init(
+                "salzburgnetz", context={"source": "user"}
+            )
+            result = await hass.config_entries.flow.async_configure(
+                form["flow_id"],
+                {"name": name, "api_key": "x" * 20, "gpnr": "12345678", "zp": zp},
+            )
+            assert result["type"] == "create_entry"
+            entry = result["result"]
+            entries.append(entry)
+            await hass.async_block_till_done(wait_background_tasks=True)
+            await hass.config_entries.async_unload(entry.entry_id)
+            key = f"salzburgnetz.{entry.entry_id}"
+            hass_storage[key] = {
+                "version": 1,
+                "key": key,
+                "data": {
+                    "hours": {"consumption": hours},
+                    "state": {"last_sync": "2027-01-02"},
+                },
+            }
+            assert await hass.config_entries.async_setup(entry.entry_id)
+            form = await hass.config_entries.options.async_init(entry.entry_id)
+            await hass.config_entries.options.async_configure(
+                form["flow_id"],
+                {
+                    "price": price,
+                    "price_from": "2027-01-01",
+                    "cap_year": 2027,
+                    "cap_kwh": 1500,
+                    "cap_discount": discount,
+                },
+            )
+            await hass.async_block_till_done(wait_background_tasks=True)
+
+    costs = {c.args[1]["name"]: c.args for c in write.call_args_list}
+    for name, (zp, price, discount) in meters.items():
+        _, meta, rows = costs[f"{name} cost"]
+        assert meta["statistic_id"] == f"salzburgnetz:cost_{zp[-7:]}"
+        # 1500 kWh at the capped price, the 1501st at the normal one.
+        assert rows[-1]["sum"] == pytest.approx((1501 * price - 1500 * discount) / 100, abs=1e-3)
+        slug = name.lower()
+        assert float(hass.states.get(f"sensor.{slug}_price_cap_remaining").state) == 0
+
+    form = await hass.config_entries.flow.async_init(
+        "salzburgnetz", context={"source": "user"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        form["flow_id"],
+        {"api_key": "x" * 20, "gpnr": "12345678", "zp": "003" + ZP[-7:]},
+    )
+    assert result["reason"] == "same_ending"
+    for entry in entries:
+        await hass.config_entries.async_unload(entry.entry_id)
