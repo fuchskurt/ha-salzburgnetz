@@ -6,9 +6,13 @@ from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
 
 from custom_components.salzburgnetz.cost import cap_usage, cost_rows, parse_caps
+from homeassistant.data_entry_flow import InvalidData
 from homeassistant.setup import async_setup_component
 from homeassistant.util.yaml import load_yaml
 
@@ -216,6 +220,9 @@ async def test_two_metering_points(
         assert rows[-1]["sum"] == pytest.approx((1501 * price - 1500 * discount) / 100, abs=1e-3)
         slug = name.lower()
         assert float(hass.states.get(f"sensor.{slug}_price_cap_remaining").state) == 0
+        current = hass.states.get(f"sensor.{slug}_current_electricity_price")
+        assert float(current.state) == pytest.approx(price / 100)
+        assert current.attributes["unit_of_measurement"] == "EUR/kWh"
 
     form = await hass.config_entries.flow.async_init(
         "salzburgnetz", context={"source": "user"}
@@ -225,5 +232,71 @@ async def test_two_metering_points(
         {"api_key": "x" * 20, "gpnr": "12345678", "zp": "003" + ZP[-7:]},
     )
     assert result["reason"] == "same_ending"
+    for entry in entries:
+        await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_current_price_sensor(
+    recorder_mock, enable_custom_integrations, hass, hass_storage, freezer
+):
+    """Follows cap and start dates, and can be the source for another meter."""
+    freezer.move_to("2027-01-02T12:00:00+01:00")
+    await hass.config.async_update(currency="EUR", time_zone="Europe/Vienna")
+    caps = {"2027": {"kwh": 1500, "rabatt": 0.08}}
+    options = [
+        {"price": 30, "price_from": "2027-01-01", "caps": caps},
+        {"price_entity": "sensor.zuhause_current_electricity_price"},
+    ]
+    entries = []
+    price = "sensor.{}_current_electricity_price"
+    with patch(
+        "custom_components.salzburgnetz.sync.async_add_external_statistics"
+    ) as write:
+        for name, zp, opts, used in (
+            ("Zuhause", ZP, options[0], 100.0),
+            ("Boiler", ZP[:-7] + "7654321", options[1], 1600.0),
+        ):
+            entry = MockConfigEntry(
+                domain="salzburgnetz",
+                title=name,
+                unique_id=zp,
+                data={"api_key": "x" * 20, "gpnr": "12345678", "zp": zp},
+                options=opts,
+            )
+            entry.add_to_hass(hass)
+            entries.append(entry)
+            key = f"salzburgnetz.{entry.entry_id}"
+            hass_storage[key] = {
+                "version": 1,
+                "key": key,
+                "data": {
+                    "hours": {"consumption": {str(JAN1): used}},
+                    "state": {"last_sync": "2027-01-02"},
+                },
+            }
+            if entry.state.value != "loaded":
+                assert await hass.config_entries.async_setup(entry.entry_id)
+            await hass.async_block_till_done(wait_background_tasks=True)
+
+        home = hass.states.get(price.format("zuhause"))
+        assert float(home.state) == pytest.approx(0.22) and home.attributes["im_deckel"]
+        # The boiler takes over price and cap, but its own 1500 kWh are used up.
+        boiler = hass.states.get(price.format("boiler"))
+        assert float(boiler.state) == pytest.approx(0.30)
+        assert cost_writes(write)[-1][0]["state"] == pytest.approx(1600 * 0.3 - 1500 * 0.08)
+
+        # A meter can't be its own price source.
+        form = await hass.config_entries.options.async_init(entries[0].entry_id)
+        with pytest.raises(InvalidData):
+            await hass.config_entries.options.async_configure(
+                form["flow_id"],
+                {"cap_year": 2027, "price_entity": price.format("zuhause")},
+            )
+
+        # The new year has no cap.
+        freezer.move_to("2028-01-01T00:00:01+01:00")
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert float(hass.states.get(price.format("zuhause")).state) == pytest.approx(0.30)
     for entry in entries:
         await hass.config_entries.async_unload(entry.entry_id)

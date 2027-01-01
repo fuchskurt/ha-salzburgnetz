@@ -53,6 +53,9 @@
       },
       "cap_remaining": {
         "name": "Preisdeckel Rest"
+      },
+      "current_price": {
+        "name": "Aktueller Strompreis"
       }
     }
   },
@@ -71,7 +74,8 @@
           "price_reset": "Frühere Preise verwerfen und alle Kosten neu berechnen"
         },
         "data_description": {
-          "price_reset": "Einschalten, wenn ein früherer Preis falsch war. Alle importierten Kosten werden gelöscht und mit dem Preis oben neu berechnet."
+          "price_reset": "Einschalten, wenn ein früherer Preis falsch war. Alle importierten Kosten werden gelöscht und mit dem Preis oben neu berechnet.",
+          "price_entity": "Du kannst auch den aktuellen Strompreis eines anderen Zählpunkts wählen. Dann werden dessen Preis und Deckel übernommen, die kWh aber getrennt gezählt."
         }
       }
     },

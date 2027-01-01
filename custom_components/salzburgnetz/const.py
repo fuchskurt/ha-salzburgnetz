@@ -18,6 +18,8 @@ CONF_PRICE_RESET = "price_reset"
 # Optional: the first kWh of a calendar year are cheaper. Options keep every
 # year as {"2027": {"kwh": 1500, "rabatt": 0.0828}}; the form edits one year.
 CONF_CAPS = "caps"
+# Attribute of our own price sensor: the price without the cap's discount.
+ATTR_BASE_PRICE = "normalpreis"
 CONF_CAP_YEAR = "cap_year"
 CONF_CAP_KWH = "cap_kwh"
 CONF_CAP_DISCOUNT = "cap_discount"

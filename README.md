@@ -74,6 +74,7 @@ A price sensor can also bring the cap along in a `deckel` attribute, which wins 
 |---|---|
 | Last full day | kWh of the most recent complete day (date in the attributes) |
 | Data until | Time of the newest value received |
+| Current electricity price | Price per kWh now, including the price cap, for automations, dashboards or as the price sensor of another metering point. Because consumption arrives a day late, it switches about a day after the cap is used up. Unknown without a price |
 | Price cap remaining | kWh left at the capped price this year (used kWh and when the cap was reached in the attributes). Unknown without a cap |
 | Sync status | `ok`, or what went wrong, for example when no new data has arrived for 4 days. The attributes show how far back the history goes and whether it is complete |
 

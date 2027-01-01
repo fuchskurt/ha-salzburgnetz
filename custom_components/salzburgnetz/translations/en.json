@@ -53,6 +53,9 @@
       },
       "cap_remaining": {
         "name": "Price cap remaining"
+      },
+      "current_price": {
+        "name": "Current electricity price"
       }
     }
   },
@@ -71,7 +74,8 @@
           "price_reset": "Forget earlier prices and recalculate all costs"
         },
         "data_description": {
-          "price_reset": "Turn this on if an earlier price was wrong. All imported costs are deleted and calculated again from the price above."
+          "price_reset": "Turn this on if an earlier price was wrong. All imported costs are deleted and calculated again from the price above.",
+          "price_entity": "You can also choose the current electricity price of another metering point. Its price and cap are then taken over; the kWh are counted separately."
         }
       }
     },

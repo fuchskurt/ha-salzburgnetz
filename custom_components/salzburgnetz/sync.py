@@ -45,10 +45,12 @@ from .cost import (
     cap_usage,
     cost_rows,
     parse_caps,
+    price_at,
     price_factor,
     valid_from_timestamp,
 )
 from .const import (
+    ATTR_BASE_PRICE,
     BACKFILL_CHUNKS_PER_DAY,
     CHUNK_DAYS,
     CONF_API_KEY,
@@ -496,7 +498,9 @@ class SalzburgNetzSync:
     async def _price_changed(self, state: State) -> None:
         """Record a price and rewrite the cost from the hour it applies."""
         try:
-            value = float(state.state)
+            # Our own price sensor of another metering point: take the price without the
+            # discount, because the cap is counted separately here.
+            value = float(state.attributes.get(ATTR_BASE_PRICE, state.state))
         except ValueError:
             return  # unavailable / unknown: keep the prices we have
         unit = state.attributes.get("unit_of_measurement")
@@ -628,6 +632,25 @@ class SalzburgNetzSync:
             if len(days[day]) >= self._day_length(day):
                 return day, round(sum(days[day]), 3)
         return None
+
+    def current_price(self) -> dict[str, Any] | None:
+        """Price per kWh right now, or None without one."""
+        now = dt_util.utcnow().timestamp()
+        if not self._has_price_source or (base := price_at(self.prices, now)) is None:
+            return None
+        cap = self.cap_status()
+        discount = self.caps[dt_util.now(LOCAL_TZ).year][1] if cap and cap["rest"] > 0 else 0.0
+        since = max(start for start, _ in self.prices if start <= now)
+        return {
+            "price": round(base - discount, 5),
+            ATTR_BASE_PRICE: base,
+            "im_deckel": bool(discount),
+            "valid_from": datetime.fromtimestamp(since, LOCAL_TZ).isoformat(),
+            "deckel": {
+                str(year): {"kwh": kwh, "rabatt": rabatt}
+                for year, (kwh, rabatt) in self.caps.items()
+            },
+        }
 
     def cap_status(self) -> dict[str, Any] | None:
         """How much of this year's price cap is used, or None without a cap."""

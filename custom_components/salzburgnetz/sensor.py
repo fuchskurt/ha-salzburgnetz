@@ -6,12 +6,19 @@ statistics, which the Energy dashboard reads directly.
 
 from __future__ import annotations
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from datetime import datetime
+
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
 from homeassistant.const import EntityCategory, UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.event import async_track_time_change
 
 from . import SalzburgNetzConfigEntry
 from .const import DOMAIN, SIGNAL_UPDATED
@@ -30,6 +37,7 @@ async def async_setup_entry(
             DataUntilSensor(sync),
             StatusSensor(sync),
             CapRemainingSensor(sync),
+            CurrentPriceSensor(sync),
         ]
     )
 
@@ -115,6 +123,39 @@ class CapRemainingSensor(_Base):
     def extra_state_attributes(self):
         cap = self.sync.cap_status()
         return {k: v for k, v in cap.items() if k != "rest"} if cap else None
+
+
+class CurrentPriceSensor(_Base):
+    """Price per kWh now, including the cap. Usable wherever a price sensor can be chosen."""
+
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 4
+    _attr_icon = "mdi:cash"
+
+    def __init__(self, sync: SalzburgNetzSync) -> None:
+        super().__init__(sync, "current_price")
+        self._attr_native_unit_of_measurement = f"{sync.hass.config.currency}/kWh"
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        # A new price or a new year can start without new data.
+        self.async_on_remove(
+            async_track_time_change(self.hass, self._new_hour, minute=0, second=0)
+        )
+
+    @callback
+    def _new_hour(self, _now: datetime) -> None:
+        self.async_write_ha_state()
+
+    @property
+    def native_value(self):
+        price = self.sync.current_price()
+        return price["price"] if price else None
+
+    @property
+    def extra_state_attributes(self):
+        price = self.sync.current_price()
+        return {k: v for k, v in price.items() if k != "price"} if price else None
 
 
 class StatusSensor(_Base):

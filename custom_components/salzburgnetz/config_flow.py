@@ -15,6 +15,7 @@ from homeassistant.config_entries import (
     OptionsFlowWithReload,
 )
 from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import (
     BooleanSelector,
     DateSelector,
@@ -171,6 +172,13 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         options = self.config_entry.options
+        # Its own sensors can't be the source of its price; those of another meter can.
+        own_entities = [
+            entity.entity_id
+            for entity in er.async_entries_for_config_entry(
+                er.async_get(self.hass), self.config_entry.entry_id
+            )
+        ]
         errors: dict[str, str] = {}
         if user_input is not None:
             price = user_input.get(CONF_PRICE)
@@ -220,7 +228,7 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
                 vol.Optional(CONF_PRICE): _number(500, 0.001, "ct/kWh"),
                 vol.Optional(CONF_PRICE_FROM): DateSelector(),
                 vol.Optional(CONF_PRICE_ENTITY): EntitySelector(
-                    EntitySelectorConfig(domain="sensor")
+                    EntitySelectorConfig(domain="sensor", exclude_entities=own_entities)
                 ),
                 vol.Required(CONF_CAP_YEAR): _number(2100, 1),
                 vol.Optional(CONF_CAP_KWH): _number(100000, 1, "kWh"),
