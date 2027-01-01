@@ -82,6 +82,7 @@ class Snapshot:
     history_from: date | None = None
     cap: dict[str, Any] | None = None
     price: dict[str, Any] | None = None
+    costs: dict[str, float | None] = field(default_factory=dict)
     kinds: list[str] = field(default_factory=list)
 
 
@@ -105,13 +106,17 @@ def _build_snapshot(
     else:
         status = "ok"
     cap = tariff.cap_status(history.consumption, now.timestamp())
+    last_full_day = history.last_full_day()
     return Snapshot(
         status=status,
-        last_full_day=history.last_full_day(),
+        last_full_day=last_full_day,
         data_until=until,
         history_from=history.history_from(),
         cap=cap,
         price=tariff.current_price(now.timestamp(), cap),
+        costs=tariff.cost_summary(
+            history.consumption, now.timestamp(), last_full_day[0] if last_full_day else None
+        ),
         kinds=[kind for kind in KINDS if history.hours[kind]],
     )
 

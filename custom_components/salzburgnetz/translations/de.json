@@ -56,6 +56,15 @@
       },
       "current_price": {
         "name": "Aktueller Strompreis"
+      },
+      "cost_last_full_day": {
+        "name": "Kosten letzter voller Tag"
+      },
+      "cost_month": {
+        "name": "Kosten dieser Monat"
+      },
+      "cost_year": {
+        "name": "Kosten dieses Jahr"
       }
     }
   },

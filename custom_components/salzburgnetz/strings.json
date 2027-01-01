@@ -56,6 +56,15 @@
       },
       "current_price": {
         "name": "Current electricity price"
+      },
+      "cost_last_full_day": {
+        "name": "Cost last full day"
+      },
+      "cost_month": {
+        "name": "Cost this month"
+      },
+      "cost_year": {
+        "name": "Cost this year"
       }
     }
   },

@@ -226,6 +226,32 @@ class Tariff:
     def cost_rows(self, hours: dict[int, float], from_hour: float = 0) -> list[tuple[int, float, float]]:
         return cost_rows(hours, self.timeline, from_hour, self.caps, self.tz)
 
+    def cost_summary(
+        self, hours: dict[int, float], now: float, last_day: date | None
+    ) -> dict[str, float | None]:
+        """Costs of the last full day, and of this and the previous month and year.
+
+        None where no hour has a price; this month and year start at 0.
+        """
+        if not self.timeline or not hours:
+            return {}
+        sums: dict[date | tuple[int, ...], float] = {}
+        for hour, cost, _ in self.cost_rows(hours):
+            day = datetime.fromtimestamp(hour, self.tz).date()
+            for key in (day, (day.year, day.month), (day.year,)):
+                sums[key] = sums.get(key, 0.0) + cost
+        today = datetime.fromtimestamp(now, self.tz).date()
+        year, month = today.year, today.month
+        before = (year, month - 1) if month > 1 else (year - 1, 12)
+        found = {
+            "day": sums.get(last_day) if last_day else None,
+            "month": sums.get((year, month), 0.0),
+            "previous_month": sums.get(before),
+            "year": sums.get((year,), 0.0),
+            "previous_year": sums.get((year - 1,)),
+        }
+        return {k: None if v is None else round(v, 2) for k, v in found.items()}
+
     def cap_status(self, hours: dict[int, float], now: float) -> dict[str, Any] | None:
         """How much of this year's price cap is used, or None without a cap."""
         year = datetime.fromtimestamp(now, self.tz).year

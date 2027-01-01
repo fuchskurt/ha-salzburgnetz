@@ -848,3 +848,28 @@ async def test_add_past_price_to_a_sensor(recorder_mock, hass, freezer, entry, a
     )  # fmt: skip
     assert entry.options["price_entity"] == "sensor.price"
     assert (await stored(hass, COST))[-1] == pytest.approx(31 * 24 * 0.2 + 28 * 24 * 0.3)
+
+
+async def test_cost_sensors(recorder_mock, hass, freezer, entry, api):
+    """Same amounts as the cost statistic, per day, month and year."""
+
+    def cost(period):
+        return hass.states.get(f"sensor.zuhause_cost_{period}")
+
+    await start(hass, freezer)
+    assert cost("this_month").state == cost("last_full_day").state == "unknown"
+    await options(hass, entry, price=20, price_from="2025-12-31", fixed_costs=876)
+    day = 24 * (0.2 + 0.1)
+    assert float(cost("last_full_day").state) == pytest.approx(day)
+    assert cost("last_full_day").attributes["date"] == "2026-02-28"
+    # 1 March: nothing of this month has arrived yet.
+    assert float(cost("this_month").state) == 0
+    assert cost("this_month").attributes["previous_month"] == pytest.approx(28 * day)
+    assert float(cost("this_year").state) == pytest.approx(59 * day)
+    assert cost("this_year").attributes["previous_year"] == pytest.approx(day)
+    for period in ("last_full_day", "this_month", "this_year"):
+        assert cost(period).attributes["unit_of_measurement"] == "EUR"
+        assert "state_class" not in cost(period).attributes
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 2))
+    assert float(cost("this_month").state) == pytest.approx(day)
+    assert (await stored(hass, COST))[-1] == pytest.approx(61 * day)
