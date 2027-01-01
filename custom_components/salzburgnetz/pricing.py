@@ -113,7 +113,9 @@ class Pricing:
             # Same price, other date: the date was corrected, it isn't a new price. Go
             # back to the prices before it, because a date too early replaced some.
             self.timeline = self._state.get("prices_before_typed", [])
-        self._state["prices_before_typed"] = [p for p in self.timeline if p != new]
+        if not old or (*old, None)[:3] != (*new, None)[:3]:
+            # Otherwise only fixed costs or the summer discount were edited.
+            self._state["prices_before_typed"] = [p for p in self.timeline if p != new]
         self.timeline, _ = add_price(self.timeline, *new)
         self._state["typed_price"] = new
 

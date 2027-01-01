@@ -128,7 +128,7 @@ def _store(hass: HomeAssistant, entry_id: str) -> Store[dict[str, Any]]:
 async def async_remove_data(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Delete everything that was imported for an entry."""
     await _store(hass, entry.entry_id).async_remove()
-    StatisticsWriter(hass, entry.data[CONF_ZP], entry.title).clear([*KINDS, COST])
+    StatisticsWriter(hass, entry).clear([*KINDS, COST])
 
 
 class SalzburgNetzCoordinator(DataUpdateCoordinator[Snapshot]):
@@ -147,7 +147,7 @@ class SalzburgNetzCoordinator(DataUpdateCoordinator[Snapshot]):
             entry.data[CONF_GPNR],
             self.zp,
         )
-        self.statistics = StatisticsWriter(hass, self.zp, entry.title)
+        self.statistics = StatisticsWriter(hass, entry)
         self.history = History()
         self.state: dict[str, Any] = {}
         self.pricing = Pricing(entry.options, {}, self.state, hass.config.currency)
@@ -215,7 +215,22 @@ class SalzburgNetzCoordinator(DataUpdateCoordinator[Snapshot]):
         """Run in the background. Unloading the entry cancels it and waits for its end."""
         self.config_entry.async_create_background_task(self.hass, work, f"{DOMAIN} {name}")
 
+    async def _async_finish[T](self, work: Coroutine[Any, Any, T]) -> T:
+        """Let short work end even if we are cancelled meanwhile, for example by a reload.
+
+        Otherwise a received answer could get lost, or a file be written after removal.
+        """
+        task = self.hass.async_create_task(work)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.wait([task])
+            raise
+
     async def _async_save(self) -> None:
+        await self._async_finish(self._async_write_file())
+
+    async def _async_write_file(self) -> None:
         async with self._save_lock:
             history, state = self.history.copy(), deepcopy(self.state)
             prices = self.pricing.as_storage()
@@ -258,8 +273,10 @@ class SalzburgNetzCoordinator(DataUpdateCoordinator[Snapshot]):
     async def _async_price_changed(self, changed: float | None) -> None:
         if changed is not None:
             await self._async_save()
-            await self.statistics.async_write(self.history, self.pricing, {COST: changed})
+        # Sensors first: writing may have to wait for a busy recorder.
         await self._async_refresh_snapshot()
+        if changed is not None:
+            await self.statistics.async_write(self.history, self.pricing, {COST: changed})
 
     @callback
     def _new_hour(self, _now: datetime) -> None:
@@ -346,11 +363,12 @@ class SalzburgNetzCoordinator(DataUpdateCoordinator[Snapshot]):
             # Also when cancelled: what was received is kept, and the check at the next
             # start writes its statistics.
             await self._async_save()
+        # Sensors first: writing may have to wait for a busy recorder.
+        await self._async_refresh_snapshot()
         # One write per run, from the oldest hour that changed.
         changed, self._changed = self._changed, {}
         if changed:
             await self.statistics.async_write(self.history, self.pricing, changed)
-        await self._async_refresh_snapshot()
 
     async def _async_request_all(self) -> None:
         today = dt_util.now(LOCAL_TZ).date()
@@ -470,15 +488,19 @@ class SalzburgNetzCoordinator(DataUpdateCoordinator[Snapshot]):
             self._set_error(f"request failed: {err}")
             return None
 
-        received = await self.hass.async_add_executor_job(parse_profile, payload)
-        count, changed = self.history.merge(received)
-        for kind, hour in changed.items():
-            self._changed[kind] = min(hour, self._changed.get(kind, hour))
+        count = await self._async_finish(self._async_take_over(payload))
         for key in ("blocked_until", "last_error", "auth_failed"):
             self.state.pop(key, None)
         # The key works (again): a request for a new one is settled.
         for flow in list(self.config_entry.async_get_active_flows(self.hass, {SOURCE_REAUTH})):
             self.hass.config_entries.flow.async_abort(flow["flow_id"])
+        return count
+
+    async def _async_take_over(self, payload: Any) -> int:
+        received = await self.hass.async_add_executor_job(parse_profile, payload)
+        count, changed = self.history.merge(received)
+        for kind, hour in changed.items():
+            self._changed[kind] = min(hour, self._changed.get(kind, hour))
         return count
 
     @callback

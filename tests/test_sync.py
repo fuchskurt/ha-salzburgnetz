@@ -3,6 +3,8 @@
 import asyncio
 from datetime import date, datetime, timedelta
 import json
+import threading
+import time
 from unittest.mock import patch
 
 import pytest
@@ -25,11 +27,15 @@ from custom_components.salzburgnetz.const import LOCAL_TZ
 from custom_components.salzburgnetz.diagnostics import (
     async_get_config_entry_diagnostics,
 )
+from custom_components.salzburgnetz.history import History
+from custom_components.salzburgnetz.parser import parse_profile
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import (
     async_list_statistic_ids,
+    clear_statistics,
     statistics_during_period,
 )
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 ZP = "AT0040000000000000000000002197186"
@@ -670,3 +676,98 @@ async def test_cost_can_be_chosen_before_the_first_costs(
 async def statistic_ids(hass):
     await async_wait_recording_done(hass)
     return {s["statistic_id"] for s in await async_list_statistic_ids(hass)}
+
+
+@pytest.mark.parametrize("persistent_database", [True])
+async def test_reset_while_the_recorder_still_deletes(recorder_mock, hass, freezer, entry, api):
+    """The deletion has left the queue but isn't finished when we compare."""
+    await start(hass, freezer)
+    price = {"price": 20, "price_from": "2026-02-01"}
+    await options(hass, entry, **price)
+    costs = await stored(hass, COST)
+
+    def slow(*args):
+        time.sleep(0.5)
+        clear_statistics(*args)
+
+    with patch("homeassistant.components.recorder.statistics.clear_statistics", slow):
+        await options(hass, entry, **price, price_reset=True)
+        assert await stored(hass, COST) == costs
+
+
+async def test_sensors_do_not_wait_for_the_recorder(recorder_mock, hass, freezer, entry, api):
+    await start(hass, freezer)
+    hass.states.async_set("sensor.price", "0.2", {"valid_from": "2026-02-01"})
+    await options(hass, entry, price_entity="sensor.price")
+    async with entry.runtime_data.statistics._lock:
+        hass.states.async_set("sensor.price", "0.35", {"valid_from": "2026-02-01"})
+        for _ in range(100):
+            await hass.async_add_executor_job(time.sleep, 0.01)
+            shown = float(hass.states.get("sensor.zuhause_current_electricity_price").state)
+            if shown == 0.35:
+                break
+        assert shown == 0.35
+    await hass.async_block_till_done(wait_background_tasks=True)
+
+
+@pytest.mark.parametrize("where", ["parse_profile", "History.as_storage"])
+async def test_reload_keeps_what_was_received(
+    recorder_mock, hass, hass_storage, freezer, entry, api, where
+):
+    """Cancelled while a thread reads the answer or prepares the file."""
+    module = "custom_components.salzburgnetz.coordinator."
+    original = parse_profile if where == "parse_profile" else History.as_storage
+    started = threading.Event()
+
+    def slow(*args):
+        started.set()
+        time.sleep(0.3)
+        return original(*args)
+
+    with patch(module + where, slow):
+        when = datetime(2026, 3, 1, 9, 1, tzinfo=LOCAL_TZ)
+        freezer.move_to(when)
+        async_fire_time_changed(hass, when)
+        await hass.async_add_executor_job(started.wait, 5)
+        assert await hass.config_entries.async_reload(entry.entry_id)
+    assert len(entry.runtime_data.history.consumption) == 89 * 24
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert len(await stored(hass, CONSUMPTION)) == 89 * 24
+
+
+async def test_update_entity_and_new_name(recorder_mock, hass, freezer, entry, api, caplog):
+    await start(hass, freezer)
+    await async_setup_component(hass, "homeassistant", {})
+    await hass.services.async_call(
+        "homeassistant", "update_entity", {"entity_id": STATUS}, blocking=True
+    )
+    assert "fails" not in caplog.text and entry.runtime_data.last_update_success
+    hass.config_entries.async_update_entry(entry, title="Haus")
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 2))
+    await async_wait_recording_done(hass)
+    (known,) = [s for s in await async_list_statistic_ids(hass) if s["statistic_id"] == CONSUMPTION]
+    assert known["name"] == "Haus consumption"
+
+
+async def test_editing_fixed_costs_and_later_start(recorder_mock, hass, freezer, entry, api):
+    await start(hass, freezer)
+    for values in (
+        {"price_from": "2026-02-01", "fixed_costs": 1281.8},
+        {"price_from": "2026-02-01", "fixed_costs": 128.18},
+        {"price_from": "2026-02-15", "fixed_costs": 128.18},
+    ):
+        await options(hass, entry, price=30, **values)
+    costs = await stored(hass, COST)
+    assert len(costs) == 14 * 24
+    assert costs[-1] == pytest.approx(14 * 24 * (0.3 + 128.18 / 8760), abs=1e-4)
+
+    # Moved behind all data: no costs, but the statistic can still be chosen.
+    await options(hass, entry, price=30, price_from="2026-03-20", fixed_costs=128.18)
+    assert COST in await statistic_ids(hass) and await stored(hass, COST) == []
+
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        form["flow_id"],
+        {"cap_year": 2026, "price": 20, "price_from": "2026-01-01", "summer_discount": 150},
+    )
+    assert result["errors"] == {"summer_discount": "discount_too_high"}

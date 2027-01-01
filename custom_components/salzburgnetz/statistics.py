@@ -23,11 +23,13 @@ from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     statistics_during_period,
 )
+from homeassistant.components.recorder.tasks import SynchronizeTask
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.util import dt as dt_util
 
-from .const import CONSUMPTION, COST, DOMAIN, KINDS
+from .const import CONF_ZP, CONSUMPTION, COST, DOMAIN, KINDS
 from .history import History
 from .pricing import Pricing
 from .tariff import Tariff
@@ -91,9 +93,10 @@ def _differences(
 class StatisticsWriter:
     """The statistics of one metering point."""
 
-    def __init__(self, hass: HomeAssistant, zp: str, title: str) -> None:
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self._hass = hass
-        self._title = title
+        self._entry = entry
+        zp = entry.data[CONF_ZP]
         self._ids = {kind: statistic_id(zp, kind) for kind in [*KINDS, COST]}
         self._lock = asyncio.Lock()
 
@@ -126,7 +129,11 @@ class StatisticsWriter:
             recorder = get_instance(self._hass)
             try:
                 # Queued writes and deletions must be finished, or we compare with old rows.
-                await recorder.async_block_till_done()
+                # async_block_till_done isn't enough: it doesn't wait for a task that has
+                # left the queue but is still running.
+                written = self._hass.loop.create_future()
+                recorder.queue_task(SynchronizeTask(written))
+                await written
                 stored = await recorder.async_add_executor_job(self._read)
             except Exception:  # noqa: BLE001 - only a check, the daily sync still works
                 _LOGGER.exception("Could not read the imported statistics")
@@ -136,7 +143,7 @@ class StatisticsWriter:
             )
             if clear_costs:
                 self.clear([COST])
-            if pricing.active and not stored.get(COST) and not rows.get(COST):
+            if pricing.active and not rows.get(COST) and (clear_costs or not stored.get(COST)):
                 # A price, but no hours for it yet: create the empty statistic, so that it
                 # can already be chosen in the Energy dashboard.
                 async_add_external_statistics(self._hass, self._metadata(COST), [])
@@ -170,7 +177,7 @@ class StatisticsWriter:
         return StatisticMetaData(
             has_sum=True,
             mean_type=StatisticMeanType.NONE,
-            name=f"{self._title} {KINDS.get(kind, kind)}",
+            name=f"{self._entry.title} {KINDS.get(kind, kind)}",
             source=DOMAIN,
             statistic_id=self._ids[kind],
             unit_class=None if is_cost else "energy",

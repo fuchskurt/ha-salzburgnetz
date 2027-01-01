@@ -125,6 +125,9 @@ class SalzburgNetzSensor(CoordinatorEntity[SalzburgNetzCoordinator], SensorEntit
             entry_type=DeviceEntryType.SERVICE,
         )
 
+    async def async_update(self) -> None:
+        """Nothing to fetch on request: the API allows only a few requests a day."""
+
     @property
     def native_value(self) -> float | str | datetime | None:
         return self.entity_description.value(self.coordinator.data)

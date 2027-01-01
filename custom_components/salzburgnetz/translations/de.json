@@ -82,7 +82,7 @@
           "price_night": "Nur für Tarife mit günstigerem Nachtpreis wie Strom Wärme 24. Er gilt von 22 bis 6 Uhr, der Preis oben ist dann der Tagespreis.",
           "cap_discount": "Bei einem Tarif mit Nachtpreis der Unterschied zum Tagespreis. Im Deckel kosten Tag und Nacht gleich viel.",
           "summer_discount": "Die Netznutzung ist von April bis September zwischen 10 und 16 Uhr günstiger. Trag ein, um wie viel. Das ist der Unterschied zwischen den zwei Netzpreisen auf deiner Rechnung.",
-          "fixed_costs": "Kosten, die nicht vom Verbrauch abhängen: Grundentgelt, Netzpauschale, Messentgelt und Ähnliches. Sie werden gleichmäßig übers Jahr verteilt und stecken nicht im Preissensor."
+          "fixed_costs": "Kosten, die nicht vom Verbrauch abhängen: Grundentgelt, Netzpauschale, Messentgelt und Ähnliches. Sie werden gleichmäßig übers Jahr verteilt und stecken nicht im Preissensor. Sie zählen ab dem Startdatum des Preises."
         }
       }
     },

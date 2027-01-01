@@ -221,6 +221,10 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
                 errors["base"] = "cap_incomplete"
             elif discount and price is not None and discount > price:
                 errors[CONF_CAP_DISCOUNT] = "discount_too_high"
+            elif price is not None and (discount or 0) + (
+                user_input.get(CONF_SUMMER_DISCOUNT) or 0
+            ) > price:
+                errors[CONF_SUMMER_DISCOUNT] = "discount_too_high"
             else:
                 # Other years stay, so a new cap doesn't change costs already imported.
                 caps = dict(options.get(CONF_CAPS, {}))
