@@ -28,6 +28,10 @@ CONF_PRICE_NIGHT = "price_night"
 CONF_SUMMER_DISCOUNT = "summer_discount"
 # Optional: costs per year that don't depend on consumption (gross).
 CONF_FIXED_COSTS = "fixed_costs"
+# Prices added for the time before the current one: a list of the price fields.
+CONF_PAST_PRICES = "past_prices"
+# Form only: put the price into the past prices, and leave the current one alone.
+CONF_ADD_PAST = "add_past"
 # Time at which the user last asked to forget all earlier prices.
 CONF_PRICE_RESET = "price_reset"
 # Optional: the first kWh of a calendar year are cheaper. Options keep every

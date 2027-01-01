@@ -68,6 +68,8 @@ Both count from the start date of the current price, not for earlier prices. Wit
 
 When your price changes, enter the new price with its new start date. Hours before that date keep the old price. To correct a wrong start date, enter the same price with the right date. If an earlier price itself was wrong, turn on **Forget earlier prices and recalculate all costs**. If you remove the price, costs already imported stay and no new ones are added.
 
+To get costs for earlier years, enter the old price with its start date and turn on **Only add this price for the past**. It applies until the next price you have entered, which stays as it is. If there was a price cap, enter it for that year in the same step.
+
 The price cap counts your consumption from 1 January and applies the discount until the kWh are used up. For a new year, open **Configure** again and enter that year; earlier years are kept. Years without an entry get the normal price.
 
 How the price of a sensor is applied:

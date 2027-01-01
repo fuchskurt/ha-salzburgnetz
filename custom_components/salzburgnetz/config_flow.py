@@ -31,6 +31,7 @@ from homeassistant.helpers.selector import (
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_ADD_PAST,
     CONF_API_KEY,
     CONF_CAP_DISCOUNT,
     CONF_CAP_KWH,
@@ -38,6 +39,7 @@ from .const import (
     CONF_CAPS,
     CONF_FIXED_COSTS,
     CONF_GPNR,
+    CONF_PAST_PRICES,
     CONF_PRICE,
     CONF_PRICE_ENTITY,
     CONF_PRICE_FROM,
@@ -52,6 +54,15 @@ from .tariff import caps_as_dict, valid_from_timestamp
 
 CONF_NAME = "name"
 DEFAULT_NAME = "Salzburg Netz"
+
+# The fields that together describe a price.
+PRICE_FIELDS = (
+    CONF_PRICE,
+    CONF_PRICE_NIGHT,
+    CONF_SUMMER_DISCOUNT,
+    CONF_FIXED_COSTS,
+    CONF_PRICE_FROM,
+)
 
 
 def _check(data: dict[str, Any]) -> dict[str, str]:
@@ -201,7 +212,16 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
             price = user_input.get(CONF_PRICE)
             kwh = user_input.get(CONF_CAP_KWH)
             discount = user_input.get(CONF_CAP_DISCOUNT)
-            if user_input.get(CONF_PRICE_ENTITY) and price is not None:
+            add_past = user_input.get(CONF_ADD_PAST)
+            if add_past and (price is None or not user_input.get(CONF_PRICE_FROM)):
+                errors[CONF_PRICE if price is None else CONF_PRICE_FROM] = "past_incomplete"
+            elif add_past and user_input.get(CONF_PRICE_RESET):
+                errors["base"] = "past_and_reset"
+            elif add_past and user_input[CONF_PRICE_FROM] >= (
+                options.get(CONF_PRICE_FROM) or dt_util.now(LOCAL_TZ).date().isoformat()
+            ):
+                errors[CONF_PRICE_FROM] = "past_not_earlier"
+            elif not add_past and user_input.get(CONF_PRICE_ENTITY) and price is not None:
                 errors["base"] = "price_twice"
             elif price is None and user_input.get(CONF_PRICE_NIGHT) is not None:
                 errors[CONF_PRICE_NIGHT] = "night_needs_price"
@@ -227,16 +247,29 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
                 # Other years stay, so a new cap doesn't change costs already imported.
                 caps = dict(options.get(CONF_CAPS, {}))
                 old_sensor = options.get(CONF_PRICE_ENTITY)
-                if old_sensor and old_sensor != user_input.get(CONF_PRICE_ENTITY):
+                if not add_past and old_sensor and old_sensor != user_input.get(CONF_PRICE_ENTITY):
                     caps = active_caps  # keep the caps that came from that sensor
                 year = str(int(user_input[CONF_CAP_YEAR]))
                 caps.pop(year, None)
                 if kwh and discount:
                     caps[year] = {"kwh": kwh, "rabatt": round(discount / 100, 6)}
+                past = list(options.get(CONF_PAST_PRICES, []))
+                if add_past:
+                    # Everything about the current price stays as it is.
+                    entry = {k: user_input[k] for k in PRICE_FIELDS if user_input.get(k)}
+                    past = [p for p in past if p[CONF_PRICE_FROM] != entry[CONF_PRICE_FROM]]
+                    past.append(entry)
+                    return self.async_create_entry(
+                        data={**options, CONF_CAPS: caps, CONF_PAST_PRICES: past}
+                    )
                 data: dict[str, Any] = {
                     CONF_PRICE_ENTITY: user_input.get(CONF_PRICE_ENTITY) or "",
                     CONF_CAPS: caps,
                 }
+                if not user_input.get(CONF_PRICE_RESET):
+                    # A price also replaces everything that would start after it.
+                    start = user_input[CONF_PRICE_FROM] if price is not None else "9999"
+                    data[CONF_PAST_PRICES] = [p for p in past if p[CONF_PRICE_FROM] < start]
                 if price is not None:
                     data[CONF_PRICE] = price
                     data[CONF_PRICE_FROM] = user_input[CONF_PRICE_FROM]
@@ -280,6 +313,7 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
                 vol.Required(CONF_CAP_YEAR): _number(2100, 1),
                 vol.Optional(CONF_CAP_KWH): _number(100000, 1, "kWh"),
                 vol.Optional(CONF_CAP_DISCOUNT): _number(500, 0.001, "ct/kWh"),
+                vol.Optional(CONF_ADD_PAST, default=False): BooleanSelector(),
                 vol.Optional(CONF_PRICE_RESET, default=False): BooleanSelector(),
             }
         )

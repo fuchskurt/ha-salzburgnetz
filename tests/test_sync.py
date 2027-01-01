@@ -788,3 +788,63 @@ async def test_refused_history_is_repeated_soon(recorder_mock, hass, freezer, en
     assert hass.states.get(STATUS).state == "ok"
     await go(hass, freezer, datetime(2026, 3, 2, 18, 0, tzinfo=LOCAL_TZ))
     assert len(api.on(day)) == 3
+
+
+async def test_add_past_prices(recorder_mock, hass, freezer, entry, api):
+    """Old prices fill the time before the current one, which doesn't change."""
+    await start(hass, freezer)
+    current = {"price": 30, "price_from": "2026-02-15", "fixed_costs": 87.6}
+    await options(hass, entry, **current, cap_kwh=100, cap_discount=5)
+    before = dict(entry.options)
+
+    past = {"add_past": True, "price": 20, "price_from": "2026-01-01"}
+    for values, field, error in (
+        ({**past, "price_from": "2026-02-15"}, "price_from", "past_not_earlier"),
+        ({**past, "price_reset": True}, "base", "past_and_reset"),
+        ({"add_past": True, "price_from": "2026-01-01"}, "price", "past_incomplete"),
+    ):
+        form = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            form["flow_id"], {"cap_year": 2026, **values}
+        )
+        assert result["errors"] == {field: error}
+
+    # January to mid-February, and December with a cap of its own. Any order works.
+    await options(hass, entry, **past, cap_kwh=100, cap_discount=5)
+    await options(
+        hass, entry, add_past=True, price=10, price_from="2025-12-10",
+        cap_year=2025, cap_kwh=600, cap_discount=4,
+    )  # fmt: skip
+    for key in ("price", "price_from", "fixed_costs", "price_entity"):
+        assert entry.options[key] == before[key]
+    # History starts on 2 December: 192 kWh are used before the first price.
+    december = 22 * 24 * 0.1 - (600 - 8 * 24) * 0.04
+    january = 45 * 24 * 0.2 - 100 * 0.05
+    february = 14 * 24 * (0.3 + 0.01)
+    costs = await stored(hass, COST)
+    assert costs[-1] == pytest.approx(december + january + february)
+
+    # Nothing changes with a restart, a corrected past price or a new current one.
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert await stored(hass, COST) == costs
+    await options(hass, entry, **{**past, "price": 21}, cap_kwh=100, cap_discount=5)
+    assert (await stored(hass, COST))[-1] == pytest.approx(costs[-1] + 45 * 24 * 0.01)
+    await options(hass, entry, price=40, price_from="2026-02-28", cap_kwh=100, cap_discount=5)
+    assert [p[1] for p in entry.runtime_data.pricing.timeline] == [0.1, 0.21, 0.3, 0.4]
+
+    # Starting over forgets them.
+    await options(hass, entry, price=40, price_from="2026-02-28", price_reset=True)
+    assert len(await stored(hass, COST)) == 24
+
+
+async def test_add_past_price_to_a_sensor(recorder_mock, hass, freezer, entry, api):
+    await start(hass, freezer)
+    hass.states.async_set("sensor.price", "0.3", {"valid_from": "2026-02-01"})
+    await options(hass, entry, price_entity="sensor.price")
+    await options(
+        hass, entry, price_entity="sensor.price", add_past=True,
+        price=20, price_from="2026-01-01",
+    )  # fmt: skip
+    assert entry.options["price_entity"] == "sensor.price"
+    assert (await stored(hass, COST))[-1] == pytest.approx(31 * 24 * 0.2 + 28 * 24 * 0.3)

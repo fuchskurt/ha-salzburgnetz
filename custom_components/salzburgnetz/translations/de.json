@@ -74,6 +74,7 @@
           "cap_year": "Preisdeckel: Kalenderjahr",
           "cap_kwh": "Preisdeckel: kWh pro Jahr",
           "cap_discount": "Preisdeckel: Rabatt pro kWh inkl. USt",
+          "add_past": "Diesen Preis nur für die Vergangenheit nachtragen",
           "price_reset": "Frühere Preise verwerfen und alle Kosten neu berechnen"
         },
         "data_description": {
@@ -82,7 +83,8 @@
           "price_night": "Nur für Tarife mit günstigerem Nachtpreis wie Strom Wärme 24. Er gilt von 22 bis 6 Uhr, der Preis oben ist dann der Tagespreis.",
           "cap_discount": "Bei einem Tarif mit Nachtpreis der Unterschied zum Tagespreis. Im Deckel kosten Tag und Nacht gleich viel.",
           "summer_discount": "Die Netznutzung ist von April bis September zwischen 10 und 16 Uhr günstiger. Trag ein, um wie viel. Das ist der Unterschied zwischen den zwei Netzpreisen auf deiner Rechnung.",
-          "fixed_costs": "Kosten, die nicht vom Verbrauch abhängen: Grundentgelt, Netzpauschale, Messentgelt und Ähnliches. Sie werden gleichmäßig übers Jahr verteilt und stecken nicht im Preissensor. Sie zählen ab dem Startdatum des Preises."
+          "fixed_costs": "Kosten, die nicht vom Verbrauch abhängen: Grundentgelt, Netzpauschale, Messentgelt und Ähnliches. Sie werden gleichmäßig übers Jahr verteilt und stecken nicht im Preissensor. Sie zählen ab dem Startdatum des Preises.",
+          "add_past": "Für frühere Jahre: Die Preisfelder oben gelten dann nur ab ihrem Datum bis zum nächsten schon eingetragenen Preis. Der aktuelle Preis bleibt, wie er ist. Ein Preisdeckel oben wird für sein Jahr gespeichert."
         }
       }
     },
@@ -93,7 +95,10 @@
       "discount_too_high": "Der Rabatt kann nicht höher als der Preis sein.",
       "reset_needs_date": "Zum Neuberechnen braucht es einen Preis mit Startdatum: Tippe einen Preis ein oder wähle einen Sensor mit dem Attribut valid_from.",
       "night_needs_price": "Gib auch den Tagespreis ein.",
-      "price_missing": "Gib auch einen Preis ein oder wähle einen Preissensor."
+      "price_missing": "Gib auch einen Preis ein oder wähle einen Preissensor.",
+      "past_incomplete": "Zum Nachtragen braucht es den Preis und sein Startdatum.",
+      "past_and_reset": "Trag entweder einen Preis nach oder verwirf frühere Preise, nicht beides.",
+      "past_not_earlier": "Ein nachgetragener Preis muss vor dem aktuellen Preis beginnen."
     }
   }
 }

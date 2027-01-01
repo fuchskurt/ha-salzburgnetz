@@ -159,6 +159,11 @@ def add_price(
     return new, start
 
 
+def insert_price(timeline: Timeline, entry: list[Any]) -> Timeline:
+    """Add a price that only applies until the next one that is already known."""
+    return sorted([p for p in timeline if p[0] != entry[0]] + [entry], key=lambda p: p[0])
+
+
 def entry_at(timeline: Timeline, hour: float) -> list[float] | None:
     """Timeline entry valid at a given time, or None before the first known price."""
     starts = [p[0] for p in timeline]

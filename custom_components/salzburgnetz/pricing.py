@@ -17,6 +17,7 @@ from .const import (
     ATTR_SUMMER_DISCOUNT,
     CONF_CAPS,
     CONF_FIXED_COSTS,
+    CONF_PAST_PRICES,
     CONF_PRICE,
     CONF_PRICE_ENTITY,
     CONF_PRICE_FROM,
@@ -32,6 +33,7 @@ from .tariff import (
     Timeline,
     add_price,
     caps_as_dict,
+    insert_price,
     make_entry,
     parse_caps,
     price_factor,
@@ -41,6 +43,11 @@ from .tariff import (
 
 def _now_hour() -> float:
     return dt_util.utcnow().replace(minute=0, second=0, microsecond=0).timestamp()
+
+
+def _euros(fields: Mapping[str, Any], key: str) -> float | None:
+    cents = fields.get(key)
+    return None if cents is None else round(cents / 100, 8)
 
 
 class Pricing:
@@ -93,17 +100,23 @@ class Pricing:
             self._forget_typed_price()
         else:
             self._apply_typed_price()
+        for past in self._options.get(CONF_PAST_PRICES, []):
+            self.timeline = insert_price(self.timeline, self._entry_from(past))
         return forget
 
-    def _apply_typed_price(self) -> None:
-        start = valid_from_timestamp(self._options.get(CONF_PRICE_FROM), _now_hour(), LOCAL_TZ)
-        new = make_entry(
-            start,
-            self._euros(CONF_PRICE),
-            self._euros(CONF_PRICE_NIGHT),
-            self._euros(CONF_SUMMER_DISCOUNT),
-            self._options.get(CONF_FIXED_COSTS) or 0,
+    @staticmethod
+    def _entry_from(fields: Mapping[str, Any]) -> list[Any]:
+        """Timeline entry from the price fields of the dialog."""
+        return make_entry(
+            valid_from_timestamp(fields.get(CONF_PRICE_FROM), _now_hour(), LOCAL_TZ),
+            _euros(fields, CONF_PRICE),
+            _euros(fields, CONF_PRICE_NIGHT),
+            _euros(fields, CONF_SUMMER_DISCOUNT),
+            fields.get(CONF_FIXED_COSTS) or 0,
         )
+
+    def _apply_typed_price(self) -> None:
+        new = self._entry_from(self._options)
         old = self._state.get("typed_price")
         if old == new:
             return
@@ -116,10 +129,6 @@ class Pricing:
             self._state["prices_before_typed"] = [p for p in self.timeline if p != new]
         self.timeline, _ = add_price(self.timeline, *new)
         self._state["typed_price"] = new
-
-    def _euros(self, key: str) -> float | None:
-        cents = self._options.get(key)
-        return None if cents is None else round(cents / 100, 8)
 
     def _forget_typed_price(self) -> None:
         self._state.pop("typed_price", None)
@@ -143,7 +152,7 @@ class Pricing:
             return None
         self.problem = None
         start = valid_from_timestamp(attributes.get("valid_from"), _now_hour(), LOCAL_TZ)
-        night, summer = None, self._euros(CONF_SUMMER_DISCOUNT)
+        night, summer = None, _euros(self._options, CONF_SUMMER_DISCOUNT)
         if ATTR_BASE_PRICE in attributes:
             night = attributes.get(ATTR_NIGHT_PRICE)
             summer = summer or attributes.get(ATTR_SUMMER_DISCOUNT)
