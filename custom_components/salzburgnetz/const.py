@@ -16,7 +16,7 @@ SYNC_HOUR = 11
 SYNC_MINUTE = 40
 
 # Days re-fetched every day, so late or corrected values get picked up.
-RECENT_DAYS = 3
+RECENT_DAYS = 14
 # Long ranges time out at the gateway; 90 days per request works.
 CHUNK_DAYS = 90
 # The API serves at most three years of load profile data.

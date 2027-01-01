@@ -11,6 +11,39 @@ from datetime import date, datetime, tzinfo
 # A price timeline is a list of [valid_from_timestamp, price_per_kwh], sorted by time.
 Timeline = list[list[float]]
 
+# Yearly price caps: {year: (kWh per calendar year, discount per kWh)}.
+Caps = dict[int, tuple[float, float]]
+
+
+def parse_caps(value: object) -> Caps:
+    """Read the `deckel` attribute: {"2027": {"kwh": 1500, "rabatt": 0.0828}}."""
+    if not isinstance(value, dict):
+        return {}
+    caps: Caps = {}
+    for year, cap in value.items():
+        try:
+            kwh, discount = float(cap["kwh"]), float(cap["rabatt"])
+            if kwh > 0 and discount >= 0:
+                caps[int(year)] = (kwh, discount)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return caps
+
+
+def cap_usage(
+    hours: dict[int, float], limit: float, year: int, tz: tzinfo
+) -> tuple[float, int | None]:
+    """(kWh used in the local calendar year, hour in which the limit was reached)."""
+    used = 0.0
+    reached: int | None = None
+    for hour in sorted(hours):
+        if datetime.fromtimestamp(hour, tz).year != year:
+            continue
+        used += hours[hour]
+        if reached is None and used >= limit:
+            reached = hour
+    return round(used, 3), reached
+
 
 def valid_from_timestamp(valid_from: object, fallback: float, tz: tzinfo) -> float:
     """Start of a price: its `valid_from` date (local midnight), else the fallback time."""
@@ -52,20 +85,36 @@ def price_at(timeline: Timeline, hour: float) -> float | None:
 
 
 def cost_rows(
-    hours: dict[int, float], timeline: Timeline, from_hour: float
+    hours: dict[int, float],
+    timeline: Timeline,
+    from_hour: float,
+    caps: Caps | None = None,
+    tz: tzinfo | None = None,
 ) -> list[tuple[int, float, float]]:
     """(hour, cost, running sum) for every hour from from_hour on that has a price.
 
     The running sum starts at the first priced hour, so it is the same whichever
     hour the write starts from.
+
+    With caps, the first kWh of each local calendar year get the discount, in the
+    order they were used. Hours without a price count towards the limit as well.
     """
+    used: dict[int, float] = {}
     total = 0.0
     rows: list[tuple[int, float, float]] = []
     for hour in sorted(hours):
+        discount = 0.0
+        if caps:
+            year = datetime.fromtimestamp(hour, tz).year
+            if year in caps:
+                limit, per_kwh = caps[year]
+                before = used.get(year, 0.0)
+                used[year] = before + hours[hour]
+                discount = min(hours[hour], max(0.0, limit - before)) * per_kwh
         price = price_at(timeline, hour)
         if price is None:
             continue
-        cost = hours[hour] * price
+        cost = hours[hour] * price - discount
         total += cost
         if hour >= from_hour:
             rows.append((hour, round(cost, 6), round(total, 6)))

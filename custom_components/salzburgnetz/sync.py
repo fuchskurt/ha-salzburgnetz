@@ -31,7 +31,15 @@ from .api import (
     SalzburgNetzRateLimited,
     parse_profile,
 )
-from .cost import Timeline, add_price, cost_rows, valid_from_timestamp
+from .cost import (
+    Caps,
+    Timeline,
+    add_price,
+    cap_usage,
+    cost_rows,
+    parse_caps,
+    valid_from_timestamp,
+)
 from .const import (
     BACKFILL_CHUNKS_PER_DAY,
     CHUNK_DAYS,
@@ -108,6 +116,7 @@ class SalzburgNetzSync:
         self._unsubs: list = []
         self.price_entity: str | None = entry.options.get(CONF_PRICE_ENTITY) or None
         self.prices: Timeline = []
+        self.caps: Caps = {}
 
     # --- lifecycle -------------------------------------------------------
 
@@ -119,6 +128,7 @@ class SalzburgNetzSync:
             }
         self.state = stored.get("state", {})
         self.prices = stored.get("prices", [])
+        self.caps = parse_caps(stored.get("caps"))
         if self.state.get("last_error"):
             self.status = self.state["last_error"]
         elif self.state.get("last_sync"):
@@ -304,11 +314,16 @@ class SalzburgNetzSync:
         now_hour = dt_util.utcnow().replace(minute=0, second=0, microsecond=0).timestamp()
         start = valid_from_timestamp(state.attributes.get("valid_from"), now_hour, LOCAL_TZ)
         self.prices, changed = add_price(self.prices, start, price)
+        caps = parse_caps(state.attributes.get("deckel"))
+        if caps != self.caps:
+            self.caps = caps
+            changed = 0  # the cap can affect every hour
         if changed is None:
             return
         _LOGGER.info("Electricity price %s from %s", price, dt_util.utc_from_timestamp(changed))
         self._push_cost(changed)
         await self._save()
+        async_dispatcher_send(self.hass, SIGNAL_UPDATED.format(self.entry.entry_id))
 
     @callback
     def _push_cost(self, from_hour: float) -> None:
@@ -316,7 +331,9 @@ class SalzburgNetzSync:
             return
         rows = [
             StatisticData(start=datetime.fromtimestamp(hour, timezone.utc), state=cost, sum=total)
-            for hour, cost, total in cost_rows(self.hours["consumption"], self.prices, from_hour)
+            for hour, cost, total in cost_rows(
+                self.hours["consumption"], self.prices, from_hour, self.caps, LOCAL_TZ
+            )
         ]
         if rows:
             async_add_external_statistics(
@@ -343,6 +360,10 @@ class SalzburgNetzSync:
                 },
                 "state": self.state,
                 "prices": self.prices,
+                "caps": {
+                    str(year): {"kwh": kwh, "rabatt": discount}
+                    for year, (kwh, discount) in self.caps.items()
+                },
             }
         )
 
@@ -362,6 +383,22 @@ class SalzburgNetzSync:
             if len(days[day]) >= expected:
                 return day, round(sum(days[day]), 3)
         return None
+
+    def cap_status(self) -> dict[str, Any] | None:
+        """How much of this year's price cap is used, or None without a cap."""
+        year = dt_util.now(LOCAL_TZ).year
+        if year not in self.caps:
+            return None
+        limit = self.caps[year][0]
+        used, reached = cap_usage(self.hours["consumption"], limit, year, LOCAL_TZ)
+        return {
+            "rest": round(max(0.0, limit - used), 3),
+            "verbraucht": used,
+            "kontingent": limit,
+            "erreicht_am": (
+                datetime.fromtimestamp(reached, LOCAL_TZ).isoformat() if reached else None
+            ),
+        }
 
     def data_until(self) -> datetime | None:
         if not self.hours["consumption"]:

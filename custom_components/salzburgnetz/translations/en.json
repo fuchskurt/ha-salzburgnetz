@@ -39,6 +39,9 @@
       },
       "status": {
         "name": "Sync status"
+      },
+      "cap_remaining": {
+        "name": "Preisdeckel Rest"
       }
     }
   },

@@ -1,0 +1,11 @@
+template:
+  - sensor:
+      - name: "Strompreis"
+        unique_id: strompreis_salzburg_ag
+        unit_of_measurement: "EUR/kWh"
+        # Cent netto: Energie + Netznutzung + Netzverlust + Elektrizitätsabgabe, dann 20 % USt
+        state: "{{ ((16.9 + 6.40 + 0.494 + 1.5) * 1.2 / 100) | round(5) }}"
+        attributes:
+          valid_from: "2027-01-01"
+          # Ersparnis im Deckel: (16,9 - 10,0) Cent netto + 20 % USt
+          deckel: "{{ {'2027': {'kwh': 1500, 'rabatt': 0.0828}} }}"

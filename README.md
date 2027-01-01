@@ -2,7 +2,7 @@
 
 This integration brings the 15-minute values from your Salzburg Netz smart meter into the Home Assistant **Energy dashboard**. It uses the official API of the Salzburg Netz service portal.
 
-- Once a day at 11:40 it downloads the last 3 days. Salzburg Netz updates the data once a day, and it is mostly complete by 10–12h.
+- Once a day at 11:40 it downloads the last 14 days. Salzburg Netz updates the data once a day, and it is mostly complete by 10–12h.
 - It then fills in older history, one 90-day piece per day, back to the 3 years the API offers. Expect about 12 days until the history is complete.
 - The 15-minute values are added up per hour, which is the level the Energy dashboard stores.
 - It makes at most 2 requests a day, so it stays well inside the API's small daily limit. If Salzburg Netz still says "too many requests", it waits as long as the API asks and never retries in a loop.
@@ -55,12 +55,19 @@ How the price is applied:
 - Without `valid_from`, a new price counts from the hour it changes.
 - Hours before the first known price get no cost. If the price sensor is unavailable, the last known prices are kept.
 
+### Yearly price cap (Preisdeckel)
+
+If the first kWh of a calendar year are cheaper, give the price sensor a `deckel` attribute: per year, the number of kWh (`kwh`) and the discount per kWh including VAT (`rabatt`). The integration counts your consumption from 1 January and applies the discount until the kWh are used up. Years without an entry get the normal price.
+
+[`examples/strompreis.yaml`](examples/strompreis.yaml) is a ready-made template sensor for this. Check its amounts against your own bill, then copy it into `configuration.yaml`, restart Home Assistant and choose **Strompreis** as the price sensor.
+
 ## Sensors it adds
 
 | Sensor | Meaning |
 |---|---|
 | Last full day | kWh of the most recent complete day (date in the attributes) |
 | Data until | Time of the newest value received |
+| Preisdeckel Rest | kWh left at the capped price this year (used kWh and when the cap was reached in the attributes). Unknown without a `deckel` attribute |
 | Sync status | `ok`, or what went wrong. The attributes show how far back the history goes and whether it is complete |
 
 These sensors are only for information. The Energy dashboard reads the hourly statistics directly.

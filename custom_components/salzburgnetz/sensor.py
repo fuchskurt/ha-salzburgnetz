@@ -25,7 +25,12 @@ async def async_setup_entry(
 ) -> None:
     sync = entry.runtime_data
     async_add_entities(
-        [LastFullDaySensor(sync), DataUntilSensor(sync), StatusSensor(sync)]
+        [
+            LastFullDaySensor(sync),
+            DataUntilSensor(sync),
+            StatusSensor(sync),
+            CapRemainingSensor(sync),
+        ]
     )
 
 
@@ -89,6 +94,27 @@ class DataUntilSensor(_Base):
     @property
     def native_value(self):
         return self.sync.data_until()
+
+
+class CapRemainingSensor(_Base):
+    """kWh left at the capped price in the current calendar year."""
+
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 0
+    _attr_icon = "mdi:cash-lock"
+
+    def __init__(self, sync: SalzburgNetzSync) -> None:
+        super().__init__(sync, "cap_remaining")
+
+    @property
+    def native_value(self):
+        cap = self.sync.cap_status()
+        return cap["rest"] if cap else None
+
+    @property
+    def extra_state_attributes(self):
+        cap = self.sync.cap_status()
+        return {k: v for k, v in cap.items() if k != "rest"} if cap else None
 
 
 class StatusSensor(_Base):
