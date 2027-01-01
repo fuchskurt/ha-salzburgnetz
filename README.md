@@ -5,7 +5,7 @@ This integration brings the 15-minute values from your Salzburg Netz smart meter
 - Once a day at 11:40 it downloads the last 14 days. Salzburg Netz updates the data once a day, and it is mostly complete by 10–12h.
 - It then fills in older history, one 90-day piece per day, back to the 3 years the API offers. Days missing after a longer outage are fetched the same way first. Expect about 12 days until the history is complete.
 - The 15-minute values are added up per hour, which is the level the Energy dashboard stores.
-- It makes at most 2 requests a day, so it stays well inside the API's small daily limit. If Salzburg Netz still says "too many requests", it waits as long as the API asks (1 to 24 hours), then tries again.
+- It makes at most 2 requests a day, so it stays well inside the API's small daily limit. If Salzburg Netz still says "too many requests", it waits as long as the API asks (1 to 24 hours), then tries again. After any other failed request it tries up to 3 more times that day, 10 minutes apart.
 - The data arrives a day late. For live power you need a reader on the meter's customer port.
 
 ## What you need
@@ -21,7 +21,7 @@ From the Salzburg Netz service portal:
 ### Option A: HACS (gets updates)
 
 1. HACS → ⋮ (top right) → **Custom repositories**.
-2. Repository: `https://github.com/wood29/ha-salzburgnetz`, Type: **Integration** → **Add**.
+2. Repository: `https://github.com/fuchskurt/ha-salzburgnetz`, Type: **Integration** → **Add**.
 3. Search for **Salzburg Netz Smart Meter** → **Download**.
 4. Settings → System → **Restart**.
 
@@ -93,3 +93,4 @@ You can also change the key or the customer number at any time: Salzburg Netz �
 - Removing the integration also deletes its statistics.
 - If you also feed electricity into the grid (OBIS 1-1:2.9.0), a second statistic **… feed-in** appears. You can add it under *Return to grid*.
 - The daily limit applies to your Salzburg Netz account. If another program uses the same API, it shares that limit. That's why this integration runs at 11:40 and makes only 1–2 requests a day.
+- Based on [wood29/ha-salzburgnetz](https://github.com/wood29/ha-salzburgnetz).

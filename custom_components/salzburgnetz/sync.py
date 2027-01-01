@@ -72,6 +72,8 @@ from .const import (
     HISTORY_DAYS,
     MAX_BLOCK_HOURS,
     RECENT_DAYS,
+    RETRIES_PER_DAY,
+    RETRY_MINUTES,
     SIGNAL_UPDATED,
     STALE_DAYS,
     SYNC_HOUR,
@@ -288,7 +290,9 @@ class SalzburgNetzSync:
         start = today - timedelta(days=(CHUNK_DAYS if first_run else RECENT_DAYS) - 1)
         received = await self._fetch(start, today)
         if received is None:
+            self._plan_retry(today)
             return
+        self.state.pop("retries", None)
         self.state["last_attempt"] = today.isoformat()
         self.state["gpnr"] = self.entry.data[CONF_GPNR]
         if first_run and not received:
@@ -299,6 +303,17 @@ class SalzburgNetzSync:
             return
 
         await self._sync_extra(oldest_allowed, today)
+
+    @callback
+    def _plan_retry(self, today: date) -> None:
+        """Try again a little later, unless the limit or the key was the reason."""
+        if self._blocked_until() is not None or self.state.get("auth_failed"):
+            return
+        day, count = self.state.get("retries", ["", 0])
+        count = count if day == today.isoformat() else 0
+        if count < RETRIES_PER_DAY:
+            self.state["retries"] = [today.isoformat(), count + 1]
+            self._schedule_catch_up(dt_util.utcnow() + timedelta(minutes=RETRY_MINUTES))
 
     async def _sync_extra(self, oldest_allowed: date, today: date) -> None:
         """Holes left by an outage and older history, in turns while both are open."""
@@ -459,11 +474,11 @@ class SalzburgNetzSync:
         new = [start, *tariff]
         if old == new:
             return
-        if old and (old[1:] == tariff or old[0] == start):
-            # Only the date or only the price differs: a correction, not a new price. Go
+        if old and old[1:] == tariff:
+            # Same price, other date: the date was corrected, it isn't a new price. Go
             # back to the prices before it, because a date too early replaced some.
             self.prices = self.state.get("prices_before_typed", [])
-        self.state["prices_before_typed"] = [p for p in self.prices if p[0] != start]
+        self.state["prices_before_typed"] = [p for p in self.prices if p != new]
         self.prices, _ = add_price(self.prices, start, *tariff)
         self.state["typed_price"] = new
 

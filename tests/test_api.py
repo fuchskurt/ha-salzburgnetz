@@ -27,7 +27,7 @@ async def test_request(hass, aioclient_mock):
     aioclient_mock.post(URL, json=[{"Wert": "1"}])
     assert await fetch(hass) == [{"Wert": "1"}]
     _, _, body, headers = aioclient_mock.mock_calls[0]
-    assert body == {"GPNR": "12345678", "ZP": "AT00", "AB": "2026-01-01", "BIS": "2026-01-02"}
+    assert body == {"GPNR": "12345678", "ZP": "AT00", "AB": "2026-01-01", "BIS": "2026-01-02", "FORMAT": "json"}
     assert headers["Authorization"] == "Bearer key"
 
 
@@ -36,6 +36,7 @@ async def test_request(hass, aioclient_mock):
     [
         ({"status": 401}, SalzburgNetzAuthError, "401"),
         ({"status": 502, "text": "bad gateway"}, SalzburgNetzError, "502: bad gateway"),
+        ({"status": 400, "text": '{"error": "Bad Request", "detail": "Falsch"}'}, SalzburgNetzError, "^HTTP 400: Falsch$"),
         ({"status": 200, "text": "<html>"}, SalzburgNetzError, "unreadable"),
         ({"status": 200, "content": b"\xff\xfe{"}, SalzburgNetzError, "unreadable"),
         ({"exc": TimeoutError()}, SalzburgNetzError, "TimeoutError"),
@@ -117,3 +118,11 @@ def test_bad_rows_are_skipped():
 @pytest.mark.parametrize("payload", [None, [], {}, {"message": "nothing"}])
 def test_no_rows(payload):
     assert parse_profile(payload) == {"consumption": {}, "feed_in": {}}
+
+
+async def test_no_date_in_the_future(hass, aioclient_mock, freezer):
+    """Just after midnight in Vienna it is still yesterday in UTC."""
+    freezer.move_to("2026-01-01T23:30:00+00:00")
+    aioclient_mock.post(URL, json=[])
+    await fetch(hass)
+    assert aioclient_mock.mock_calls[0][2]["BIS"] == "2026-01-01"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
+import json
 import logging
 import math
 import re
@@ -56,7 +57,9 @@ class SalzburgNetzApi:
             "GPNR": self._gpnr,
             "ZP": self._zp,
             "AB": start.isoformat(),
-            "BIS": end.isoformat(),
+            # The API counts days in UTC and refuses dates in the future.
+            "BIS": min(end, datetime.now(timezone.utc).date()).isoformat(),
+            "FORMAT": "json",
         }
         headers = {
             "Authorization": f"Bearer {self._api_key}",
@@ -74,13 +77,24 @@ class SalzburgNetzApi:
                 if resp.status == 429:
                     raise SalzburgNetzRateLimited(_retry_after(resp.headers))
                 if resp.status >= 400:
-                    text = (await resp.text(errors="replace"))[:200]
+                    text = _error_text(await resp.text(errors="replace"))
                     raise SalzburgNetzHttpError(f"HTTP {resp.status}: {text}")
                 return await resp.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError) as err:
             raise SalzburgNetzError(str(err) or type(err).__name__) from err
         except ValueError as err:  # not JSON, or not even text
             raise SalzburgNetzError("unreadable answer from the server") from err
+
+
+def _error_text(body: str) -> str:
+    """The explanation in an error answer, which comes as 'detail' or 'details'."""
+    try:
+        error = json.loads(body)
+    except ValueError:
+        error = None
+    if isinstance(error, dict):
+        body = str(error.get("detail") or error.get("details") or error.get("error") or body)
+    return body[:200]
 
 
 def _retry_after(headers: Any) -> timedelta:

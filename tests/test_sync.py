@@ -131,13 +131,15 @@ async def start(hass, freezer):
     await go(hass, freezer, datetime(2026, 3, 1, 9, 1, tzinfo=LOCAL_TZ))
 
 
-async def days(hass, freezer, first, last):
+async def days(hass, freezer, first, last, failing=()):
     """Run the daily sync, and the minutes after it, for each day."""
     day = first
     while day <= last:
         noon = datetime.combine(day, datetime.min.time(), LOCAL_TZ)
         await go(hass, freezer, noon.replace(hour=11, minute=40, second=0, microsecond=600000))
         await go(hass, freezer, noon.replace(hour=11, minute=45))
+        for hour in (12, 13, 14) if day in failing else ():
+            await go(hass, freezer, noon.replace(hour=hour))
         day += timedelta(days=1)
 
 
@@ -184,7 +186,7 @@ async def test_long_outage_is_filled_in(recorder_mock, hass, freezer, entry, api
     await start(hass, freezer)
     for i in range(1, 31):
         api.fail[DAY1 + timedelta(days=i)] = error
-    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 31))
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 31), api.fail)
     assert "HTTP 502" in hass.states.get(STATUS).state or "RuntimeError" in hass.states.get(STATUS).state
     await days(hass, freezer, date(2026, 4, 1), date(2026, 4, 1))
     assert missing(entry, date(2026, 3, 31)) == []
@@ -553,10 +555,44 @@ async def test_night_price_in_dialog(recorder_mock, hass, freezer, entry, api):
 
     # Only the start date is corrected.
     await options(hass, entry, price=30, price_night=20, price_from="2026-02-15")
-    assert len(await stored(hass, COST)) == 14 * 24
+    # Before it, the price that was there first applies again.
+    costs = await stored(hass, COST)
+    assert costs[-1] == pytest.approx(14 * 24 * 0.3 + 14 * (16 * 0.3 + 8 * 0.2))
 
     # A plain restart changes nothing.
     with patch("custom_components.salzburgnetz.sync.async_add_external_statistics") as write:
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done(wait_background_tasks=True)
     assert not write.called
+
+
+async def test_corrections_never_lose_costs(recorder_mock, hass, freezer, entry, api):
+    """20 ct from 1 February, then 30 ct from the 15th, with wrong dates in between."""
+    await start(hass, freezer)
+    right = pytest.approx(14 * 24 * 0.2 + 14 * 24 * 0.3)
+    for first in (20, 21):  # date forgotten / typed correctly, changed and changed back
+        await options(hass, entry, price=20, price_from="2026-02-01", price_reset=True)
+        if first == 21:
+            await options(hass, entry, price=30, price_from="2026-02-15")
+        await options(hass, entry, price=30, price_from="2026-02-01")
+        await options(hass, entry, price=30, price_from="2026-02-15")
+        assert (await stored(hass, COST))[-1] == right
+
+
+@N
+async def test_refused_request_is_repeated_soon(recorder_mock, hass, freezer, entry, api):
+    refusal = SalzburgNetzHttpError("HTTP 400: falsche Struktur")
+    api.refuse = lambda s, e: refusal if len(api.requests) == 1 else None
+    await start(hass, freezer)
+    assert hass.states.get(STATUS).state == "request failed: HTTP 400: falsche Struktur"
+    await go(hass, freezer, datetime(2026, 3, 1, 9, 12, tzinfo=LOCAL_TZ))
+    assert hass.states.get(STATUS).state == "ok"
+    assert len(api.requests) == 2
+
+    # Not for ever: the daily run and three more.
+    api.refuse = lambda s, e: refusal
+    day = date(2026, 3, 2)
+    for hour in range(11, 24):
+        for minute in (40, 55):
+            await go(hass, freezer, datetime(2026, 3, 2, hour, minute, tzinfo=LOCAL_TZ))
+    assert len(api.on(day)) == 4
