@@ -465,8 +465,10 @@ async def test_refused_gap_is_given_up(recorder_mock, hass, freezer, entry, api)
     api.holes = lambda day: day == hole
     await start(hass, freezer)
     api.refuse = lambda s, e: SalzburgNetzHttpError("HTTP 404") if s == e == hole else None
-    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 25))
-    assert sum(s == e == hole for _, s, e in api.requests) == 3
+    every_day = [date(2026, 3, d) for d in range(2, 26)]
+    await days(hass, freezer, every_day[0], every_day[-1], every_day)
+    asked = [when.date() for when, s, e in api.requests if s == e == hole]
+    assert len(set(asked)) == 3 and len(asked) == 12  # 3 days with 4 tries each
     assert entry.runtime_data.state["backfill_done"]
     assert hass.states.get(STATUS).state == "ok"
 
@@ -771,3 +773,18 @@ async def test_editing_fixed_costs_and_later_start(recorder_mock, hass, freezer,
         {"cap_year": 2026, "price": 20, "price_from": "2026-01-01", "summer_discount": 150},
     )
     assert result["errors"] == {"summer_discount": "discount_too_high"}
+
+
+@N
+async def test_refused_history_is_repeated_soon(recorder_mock, hass, freezer, entry, api):
+    """The first request for an older piece is refused, the same one works a minute later."""
+    await start(hass, freezer)
+    day = date(2026, 3, 2)
+    refusal = SalzburgNetzHttpError("HTTP 400")
+    api.refuse = lambda s, e: refusal if len(api.on(day)) == 2 else None
+    await days(hass, freezer, day, day)
+    _, refused, repeated = api.on(day)
+    assert refused[1:] == repeated[1:]
+    assert hass.states.get(STATUS).state == "ok"
+    await go(hass, freezer, datetime(2026, 3, 2, 18, 0, tzinfo=LOCAL_TZ))
+    assert len(api.on(day)) == 3

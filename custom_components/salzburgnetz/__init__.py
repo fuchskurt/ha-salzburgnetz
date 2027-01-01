@@ -1,7 +1,5 @@
 """Salzburg Netz smart meter: 15-minute load profile into the Energy dashboard."""
 
-from __future__ import annotations
-
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 

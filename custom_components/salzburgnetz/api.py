@@ -1,7 +1,5 @@
 """Client for the Salzburg Netz service portal API."""
 
-from __future__ import annotations
-
 from datetime import date, datetime, timedelta, timezone
 import json
 import logging

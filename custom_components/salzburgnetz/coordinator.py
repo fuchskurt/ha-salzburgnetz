@@ -4,8 +4,6 @@ One request a day for the recent days, one more for gaps or older history. All w
 years of hours happens in threads; the event loop only coordinates.
 """
 
-from __future__ import annotations
-
 import asyncio
 from collections.abc import Coroutine
 from copy import deepcopy
@@ -53,7 +51,6 @@ from .const import (
     LOCAL_TZ,
     MAX_BLOCK_HOURS,
     RECENT_DAYS,
-    RETRIES_PER_DAY,
     RETRY_MINUTES,
     STALE_DAYS,
     SYNC_HOUR,
@@ -299,7 +296,7 @@ class SalzburgNetzCoordinator(DataUpdateCoordinator[Snapshot]):
         return (now.hour, now.minute) >= (SYNC_HOUR, SYNC_MINUTE)
 
     def _extra_pending(self) -> bool:
-        """Today's recent days arrived, but the limit stopped the second request."""
+        """Today's recent days arrived, but the second request is still open."""
         today = dt_util.now(LOCAL_TZ).date().isoformat()
         return self.state.get("extra_pending") == today == self.state.get("last_sync")
 
@@ -329,15 +326,19 @@ class SalzburgNetzCoordinator(DataUpdateCoordinator[Snapshot]):
             self._start_sync(now)
 
     @callback
-    def _plan_retry(self, today: date) -> None:
+    def _plan_retry(self, today: date) -> bool:
         """Try again a little later, unless the limit or the key was the reason."""
         if self._blocked_until() is not None or self.state.get("auth_failed"):
-            return
+            return False
+        if (count := self._retries(today)) >= len(RETRY_MINUTES):
+            return False
+        self.state["retries"] = [today.isoformat(), count + 1]
+        self._schedule_catch_up(dt_util.utcnow() + timedelta(minutes=RETRY_MINUTES[count]))
+        return True
+
+    def _retries(self, today: date) -> int:
         day, count = self.state.get("retries", ["", 0])
-        count = count if day == today.isoformat() else 0
-        if count < RETRIES_PER_DAY:
-            self.state["retries"] = [today.isoformat(), count + 1]
-            self._schedule_catch_up(dt_util.utcnow() + timedelta(minutes=RETRY_MINUTES))
+        return count if day == today.isoformat() else 0
 
     # --- sync ------------------------------------------------------------
 
@@ -402,14 +403,18 @@ class SalzburgNetzCoordinator(DataUpdateCoordinator[Snapshot]):
             missing = await self._async_missing_days(
                 oldest_allowed, today - timedelta(days=RECENT_DAYS)
             )
+            previous = self.state.get("last_extra")
             history_open = self._backfill_before(today) > oldest_allowed
-            if missing and not (history_open and self.state.get("last_extra") == "gap"):
+            if missing and not (history_open and previous == "gap"):
                 self.state["last_extra"] = "gap"
                 done = await self._async_fetch_gap(missing)
             else:
                 self.state["last_extra"] = "history"
                 done = await self._async_fetch_older(oldest_allowed, today)
             if not done:
+                if self.state.get("last_error") and self._plan_retry(today):
+                    self.state["last_extra"] = previous  # the same request again
+                    return
                 break
         if self._blocked_until() is None:
             self.state.pop("extra_pending", None)
@@ -427,8 +432,9 @@ class SalzburgNetzCoordinator(DataUpdateCoordinator[Snapshot]):
         last = missing[0] + timedelta(days=CHUNK_DAYS - 1)
         wanted = [day for day in missing if day <= last]
         failed = await self._async_fetch(wanted[0], wanted[-1]) is None
-        if failed and not self._request_refused:
-            return False
+        today = dt_util.now(LOCAL_TZ).date()
+        if failed and (not self._request_refused or self._retries(today) < len(RETRY_MINUTES)):
+            return False  # only a refusal that lasts all day counts as a try
         still_missing = set(await self._async_missing_days(wanted[0], wanted[-1]))
         # Days after the newest data aren't missing, they just haven't been delivered yet.
         until = self.history.data_until()

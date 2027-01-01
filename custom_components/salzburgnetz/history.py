@@ -4,8 +4,6 @@ No Home Assistant in here. The methods walk over years of hours, so the coordina
 runs them in a thread, on a copy.
 """
 
-from __future__ import annotations
-
 from datetime import date, datetime, timedelta, timezone
 
 from .const import CONSUMPTION, FEED_IN, GAP_TRIES, KINDS, LOCAL_TZ

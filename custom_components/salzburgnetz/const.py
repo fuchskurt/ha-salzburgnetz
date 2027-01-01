@@ -56,9 +56,9 @@ HISTORY_DAYS = 3 * 365
 BACKFILL_CHUNKS_PER_DAY = 1
 # Days with missing hours are requested again this often, then accepted as missing.
 GAP_TRIES = 3
-# The API sometimes refuses a correct request; the same one works a little later.
-RETRIES_PER_DAY = 3
-RETRY_MINUTES = 10
+# The API sometimes refuses a correct request, mostly the first one for a long range;
+# the same one works a little later. Waiting time before each further try of the day.
+RETRY_MINUTES = (1, 10, 30)
 # The limit is a daily one, so never wait longer than this.
 MAX_BLOCK_HOURS = 24
 # ... and never ask again sooner than this.

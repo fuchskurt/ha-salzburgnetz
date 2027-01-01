@@ -1,7 +1,5 @@
 """Turns the 15-minute rows of the API into hours. Pure functions, run in a thread."""
 
-from __future__ import annotations
-
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 import math

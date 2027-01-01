@@ -3,8 +3,6 @@
 Kept free of Home Assistant imports so the arithmetic can be tested on its own.
 """
 
-from __future__ import annotations
-
 from bisect import bisect_right
 from calendar import isleap
 from dataclasses import dataclass, field

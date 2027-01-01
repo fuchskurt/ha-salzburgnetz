@@ -1,7 +1,5 @@
 """Config flow for Salzburg Netz."""
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 import math
 import re

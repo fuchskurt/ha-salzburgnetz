@@ -5,8 +5,6 @@ calculate and write, and it takes the data and prices of that moment. So a later
 can't be overwritten by an earlier one.
 """
 
-from __future__ import annotations
-
 import asyncio
 from collections.abc import Iterable
 from datetime import datetime, timezone

@@ -5,7 +5,7 @@ This integration brings the 15-minute values from your Salzburg Netz smart meter
 - Once a day at 11:40 it downloads the last 14 days. Salzburg Netz updates the data once a day, and it is mostly complete by 10–12h.
 - It then fills in older history, one 90-day piece per day, back to the 3 years the API offers. Days missing after a longer outage are fetched the same way first. Expect about 12 days until the history is complete.
 - The 15-minute values are added up per hour, which is the level the Energy dashboard stores.
-- It makes at most 2 requests a day, so it stays well inside the API's small daily limit. If Salzburg Netz still says "too many requests", it waits as long as the API asks (1 to 24 hours), then tries again. After any other failed request it tries up to 3 more times that day, 10 minutes apart.
+- It makes at most 2 requests a day, so it stays well inside the API's small daily limit. If Salzburg Netz still says "too many requests", it waits as long as the API asks (1 to 24 hours), then tries again. After any other failed request it tries up to 3 more times that day, after 1, 10 and 30 minutes.
 - The data arrives a day late. For live power you need a reader on the meter's customer port.
 
 ## What you need
@@ -17,6 +17,8 @@ From the Salzburg Netz service portal:
 3. **Metering point (Zählpunkt):** 33 characters, starts with AT004000…
 
 ## Installation
+
+Needs Home Assistant 2026.12 or newer.
 
 ### Option A: HACS (gets updates)
 

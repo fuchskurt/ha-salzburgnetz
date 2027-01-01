@@ -5,8 +5,6 @@ directly. None of these has a state_class: they would be duplicates, and the Ene
 dashboard would offer the price as the statistic for the total costs.
 """
 
-from __future__ import annotations
-
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime

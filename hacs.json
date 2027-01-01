@@ -1,5 +1,5 @@
 {
   "name": "Salzburg Netz Smart Meter",
-  "homeassistant": "2026.2.0",
+  "homeassistant": "2026.12.0",
   "render_readme": true
 }

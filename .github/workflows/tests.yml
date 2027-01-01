@@ -10,28 +10,18 @@ permissions:
 
 jobs:
   pytest:
-    name: Home Assistant ${{ matrix.name }}
+    # The newest version the test plugin supports; it can lag behind Home Assistant.
+    name: Home Assistant
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          # Oldest version allowed in hacs.json
-          - name: "2026.2"
-            python: "3.13"
-            plugin: pytest-homeassistant-custom-component==0.13.316
-          - name: latest
-            python: "3.14"
-            plugin: pytest-homeassistant-custom-component
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv venv --python ${{ matrix.python }}
-      - run: uv pip install "${{ matrix.plugin }}" pytest-xdist
+      - run: uv venv --python 3.14
+      - run: uv pip install pytest-homeassistant-custom-component pytest-xdist
       # The test plugin needs Home Assistant's own versions of a few packages.
       - run: >-
           uv pip install habluetooth
-          -c .venv/lib/python${{ matrix.python }}/site-packages/homeassistant/package_constraints.txt
+          -c .venv/lib/python3.14/site-packages/homeassistant/package_constraints.txt
       - run: .venv/bin/python -m pytest -q -n auto
 
   hassfest:

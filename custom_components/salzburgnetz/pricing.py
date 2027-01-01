@@ -4,8 +4,6 @@ Keeps the price timeline and the caps. Small and quick, so it runs in the event 
 the calculations over all hours are in tariff.py.
 """
 
-from __future__ import annotations
-
 from collections.abc import Mapping
 import math
 from typing import Any
