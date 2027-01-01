@@ -11,7 +11,7 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.salzburgnetz.cost import cap_usage, cost_rows, parse_caps
+from custom_components.salzburgnetz.tariff import cap_usage, cost_rows, parse_caps
 from homeassistant.data_entry_flow import InvalidData
 from homeassistant.setup import async_setup_component
 from homeassistant.util.yaml import load_yaml
@@ -78,7 +78,7 @@ async def test_example_template(
         "data": {"hours": {"consumption": hours}, "state": {"last_sync": "2027-01-02"}},
     }
     with patch(
-        "custom_components.salzburgnetz.sync.async_add_external_statistics"
+        "custom_components.salzburgnetz.statistics.async_add_external_statistics"
     ) as write:
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done(wait_background_tasks=True)
@@ -125,7 +125,7 @@ async def test_price_and_cap_from_options_dialog(
     cap = {"cap_year": 2027, "cap_kwh": 1500, "cap_discount": 8.28}
     price = {"price": 30.353, "price_from": "2027-01-01"}
     with patch(
-        "custom_components.salzburgnetz.sync.async_add_external_statistics"
+        "custom_components.salzburgnetz.statistics.async_add_external_statistics"
     ) as write:
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done(wait_background_tasks=True)
@@ -174,7 +174,7 @@ async def test_two_metering_points(
     }
     entries = []
     with patch(
-        "custom_components.salzburgnetz.sync.async_add_external_statistics"
+        "custom_components.salzburgnetz.statistics.async_add_external_statistics"
     ) as write:
         for name, (zp, price, discount) in meters.items():
             form = await hass.config_entries.flow.async_init(
@@ -251,7 +251,7 @@ async def test_current_price_sensor(
     entries = []
     price = "sensor.{}_current_electricity_price"
     with patch(
-        "custom_components.salzburgnetz.sync.async_add_external_statistics"
+        "custom_components.salzburgnetz.statistics.async_add_external_statistics"
     ) as write:
         for name, zp, opts, used in (
             ("Zuhause", ZP, options[0], 100.0),
@@ -292,7 +292,7 @@ async def test_current_price_sensor(
         )
         assert await hass.config_entries.async_reload(entries[0].entry_id)
         await hass.async_block_till_done(wait_background_tasks=True)
-        assert entries[1].runtime_data.prices[-1][1:] == [0.3, 0.25]
+        assert entries[1].runtime_data.pricing.timeline[-1][1:] == [0.3, 0.25]
 
         # A meter can't be its own price source.
         form = await hass.config_entries.options.async_init(entries[0].entry_id)
@@ -305,7 +305,7 @@ async def test_current_price_sensor(
         # The new year has no cap, and midnight is at the night price.
         freezer.move_to("2028-01-01T00:00:01+01:00")
         async_fire_time_changed(hass)
-        await hass.async_block_till_done()
+        await hass.async_block_till_done(wait_background_tasks=True)
         assert float(hass.states.get(price.format("zuhause")).state) == pytest.approx(0.25)
     for entry in entries:
         await hass.config_entries.async_unload(entry.entry_id)

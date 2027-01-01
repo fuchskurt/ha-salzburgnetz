@@ -67,6 +67,8 @@
         "data": {
           "price": "Price per kWh, including VAT",
           "price_night": "Night price per kWh, including VAT",
+          "summer_discount": "Summer discount per kWh, including VAT",
+          "fixed_costs": "Fixed costs per year, including VAT",
           "price_from": "Price valid from",
           "price_entity": "Or: price sensor (per kWh)",
           "cap_year": "Price cap: calendar year",
@@ -78,7 +80,9 @@
           "price_reset": "Turn this on if an earlier price was wrong. All imported costs are deleted and calculated again from the price above.",
           "price_entity": "You can also choose the current electricity price of another metering point. Its price and cap are then taken over; the kWh are counted separately.",
           "price_night": "Only for tariffs with a cheaper night price, such as Strom Wärme 24. It applies from 22:00 to 06:00; the price above is then the day price.",
-          "cap_discount": "For a tariff with a night price, the difference to the day price. Within the cap, day and night cost the same."
+          "cap_discount": "For a tariff with a night price, the difference to the day price. Within the cap, day and night cost the same.",
+          "summer_discount": "The grid fee is cheaper from April to September between 10:00 and 16:00. Enter by how much; on your bill it is the difference between the two grid fees.",
+          "fixed_costs": "Costs that don't depend on consumption: base fee, flat grid fee, metering and the like. They are spread evenly over the year and aren't part of the price sensor."
         }
       }
     },
@@ -88,7 +92,8 @@
       "cap_incomplete": "For a price cap, enter both the kWh and the discount.",
       "discount_too_high": "The discount can't be higher than the price.",
       "reset_needs_date": "Recalculating needs a price with a start date: type in a price, or choose a sensor with a valid_from attribute.",
-      "night_needs_price": "Also enter the day price."
+      "night_needs_price": "Also enter the day price.",
+      "price_missing": "Also enter a price or choose a price sensor."
     }
   }
 }

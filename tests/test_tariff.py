@@ -4,9 +4,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from custom_components.salzburgnetz.cost import (
+from custom_components.salzburgnetz.tariff import (
     add_price,
     cost_rows,
+    make_entry,
     price_factor,
     valid_from_timestamp,
 )
@@ -82,3 +83,40 @@ def test_changed_night_price_is_a_new_price():
     assert add_price(timeline, OCT1, 0.3, 0.2) == (timeline, None)
     assert add_price(timeline, OCT1, 0.3, 0.25) == ([*timeline, [OCT1, 0.3, 0.25]], OCT1)
     assert add_price(timeline, OCT1, 0.3)[1] == OCT1
+
+
+def _costs(day, timeline, caps=None, kwh=1.0):
+    start = valid_from_timestamp(day, 0, TZ)
+    return [r[1] for r in cost_rows({int(start + i * H): kwh for i in range(24)}, timeline, 0, caps, TZ)]
+
+
+def test_summer_discount():
+    """April to September, 10:00 to 16:00, also within the cap."""
+    timeline = [make_entry(0, 0.3, None, 0.02)]
+    summer = [0.3] * 10 + [0.28] * 6 + [0.3] * 8
+    for day, expected in (
+        ("2026-03-31", [0.3] * 24),
+        ("2026-04-01", summer),
+        ("2026-09-30", summer),
+        ("2026-10-01", [0.3] * 24),
+    ):
+        assert _costs(day, timeline) == pytest.approx(expected)
+    capped = _costs("2026-07-01", timeline, {2026: (100, 0.1)})
+    assert capped == pytest.approx([0.2] * 10 + [0.18] * 6 + [0.2] * 8)
+    both = _costs("2026-07-01", [make_entry(0, 0.3, 0.25, 0.02)])
+    assert both == pytest.approx([0.25] * 6 + [0.3] * 4 + [0.28] * 6 + [0.3] * 6 + [0.25] * 2)
+
+
+@pytest.mark.parametrize(("year", "days"), [(2027, 365), (2028, 366)])
+def test_fixed_costs_add_up_over_the_year(year, days):
+    start = int(valid_from_timestamp(f"{year}-01-01", 0, TZ))
+    hours = {start + i * H: 0.0 for i in range(days * 24)}
+    rows = cost_rows(hours, [make_entry(0, 0.3, fixed_costs=128.18)], 0, None, TZ)
+    assert rows[-1][2] == pytest.approx(128.18)
+
+
+def test_entries_keep_their_old_form():
+    """Files of earlier versions compare equal, so nothing is rewritten after an update."""
+    assert make_entry(1, 0.3) == [1, 0.3]
+    assert make_entry(1, 0.3, 0.2, 0, 0) == [1, 0.3, 0.2]
+    assert make_entry(1, 0.3, None, 0, 5) == [1, 0.3, None, None, 5]

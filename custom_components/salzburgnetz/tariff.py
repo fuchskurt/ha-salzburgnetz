@@ -6,11 +6,15 @@ Kept free of Home Assistant imports so the arithmetic can be tested on its own.
 from __future__ import annotations
 
 from bisect import bisect_right
+from calendar import isleap
+from dataclasses import dataclass, field
 from datetime import date, datetime, tzinfo
+from typing import Any
 
-# A price timeline is a list of [valid_from_timestamp, price_per_kwh], sorted by time.
-# A tariff with a night price has it as a third value.
-Timeline = list[list[float]]
+# A price timeline is a list of entries, sorted by time. An entry is
+# [valid_from_timestamp, price, night price, summer discount, fixed costs per year];
+# values at the end that aren't used are left out. See make_entry.
+Timeline = list[list[Any]]
 
 # Yearly price caps: {year: (kWh per calendar year, discount per kWh)}.
 Caps = dict[int, tuple[float, float]]
@@ -20,19 +24,48 @@ Caps = dict[int, tuple[float, float]]
 NIGHT_FROM = 22
 NIGHT_TO = 6
 
-
-def hour_price(entry: list[float], hour: float, tz: tzinfo | None) -> float:
-    """Price of a timeline entry at a time of day."""
-    if len(entry) > 2:
-        local = datetime.fromtimestamp(hour, tz).hour
-        if local >= NIGHT_FROM or local < NIGHT_TO:
-            return entry[2]
-    return entry[1]
+# Cheaper grid fee ("Sommer-Nieder-Arbeitspreis"): April to September, 10:00 to 16:00.
+SUMMER_MONTHS = range(4, 10)
+SUMMER_HOURS = range(10, 16)
 
 
-def capped_price(entry: list[float], hour: float, discount: float, tz: tzinfo | None) -> float:
-    """Price within the cap: the discounted day price, which also applies at night."""
-    return min(entry[1] - discount, hour_price(entry, hour, tz))
+def make_entry(
+    start: float,
+    price: float,
+    night: float | None = None,
+    summer_discount: float = 0,
+    fixed_costs: float = 0,
+) -> list[Any]:
+    """Timeline entry without unused values at the end."""
+    entry = [start, price, night, summer_discount or None, fixed_costs or None]
+    while entry[-1] is None:
+        entry.pop()
+    return entry
+
+
+def _value(entry: list[Any], index: int) -> float | None:
+    return entry[index] if len(entry) > index else None
+
+
+def price_per_kwh(entry: list[Any], local: datetime, cap_discount: float | None = None) -> float:
+    """Price at a local time, outside the cap or (with its discount) within it.
+
+    The cap fixes the energy price, so day and night then cost the same. The summer
+    discount is part of the grid fee and applies in both cases.
+    """
+    price = entry[1]
+    night = _value(entry, 2)
+    if night is not None and (local.hour >= NIGHT_FROM or local.hour < NIGHT_TO):
+        price = night
+    if cap_discount is not None:
+        price = min(price, entry[1] - cap_discount)
+    if local.month in SUMMER_MONTHS and local.hour in SUMMER_HOURS:
+        price -= _value(entry, 3) or 0
+    return price
+
+
+def _hours_of_year(year: int) -> int:
+    return 8784 if isleap(year) else 8760
 
 
 def parse_caps(value: object) -> Caps:
@@ -105,7 +138,12 @@ def valid_from_timestamp(valid_from: object, fallback: float, tz: tzinfo) -> flo
 
 
 def add_price(
-    timeline: Timeline, start: float, price: float, night: float | None = None
+    timeline: Timeline,
+    start: float,
+    price: float,
+    night: float | None = None,
+    summer_discount: float = 0,
+    fixed_costs: float = 0,
 ) -> tuple[Timeline, float | None]:
     """Insert or replace a price. Returns the new timeline and the first changed time.
 
@@ -113,7 +151,7 @@ def add_price(
     (the supplier corrected or back-dated it). Returns None as changed time when the
     timeline already says exactly this.
     """
-    entry = [start, price] if night is None else [start, price, night]
+    entry = make_entry(start, price, night, summer_discount, fixed_costs)
     kept = [p for p in timeline if p[0] < start]
     if len(kept) == len(timeline) and kept and kept[-1][1:] == entry[1:]:
         return timeline, None  # same price simply continues
@@ -144,29 +182,78 @@ def cost_rows(
 
     With caps, the first kWh of each local calendar year get the discount, in the
     order they were used. Hours without a price count towards the limit as well.
+    Fixed costs are spread evenly over all hours of the year.
     """
     used: dict[int, float] = {}
     total = 0.0
     rows: list[tuple[int, float, float]] = []
     current = -1  # index of the price that applies, moves along with the hours
     for hour in sorted(hours):
-        capped = discount = 0.0
-        if caps:
-            year = datetime.fromtimestamp(hour, tz).year
-            if year in caps:
-                limit, discount = caps[year]
-                before = used.get(year, 0.0)
-                used[year] = before + hours[hour]
-                capped = min(hours[hour], max(0.0, limit - before))
+        local = datetime.fromtimestamp(hour, tz)
+        capped, discount = 0.0, None
+        if caps and local.year in caps:
+            limit, discount = caps[local.year]
+            before = used.get(local.year, 0.0)
+            used[local.year] = before + hours[hour]
+            capped = min(hours[hour], max(0.0, limit - before))
         while current + 1 < len(timeline) and timeline[current + 1][0] <= hour:
             current += 1
         if current < 0:
             continue
         entry = timeline[current]
-        cost = (hours[hour] - capped) * hour_price(entry, hour, tz)
+        cost = (hours[hour] - capped) * price_per_kwh(entry, local)
         if capped:
-            cost += capped * capped_price(entry, hour, discount, tz)
+            cost += capped * price_per_kwh(entry, local, discount)
+        if fixed := _value(entry, 4):
+            cost += fixed / _hours_of_year(local.year)
         total += cost
         if hour >= from_hour:
             rows.append((hour, round(cost, 6), round(total, 6)))
     return rows
+
+
+@dataclass(frozen=True, slots=True)
+class Tariff:
+    """Prices and caps at one moment. Never changes, so threads can use it safely."""
+
+    tz: tzinfo
+    timeline: Timeline = field(default_factory=list)
+    caps: Caps = field(default_factory=dict)
+
+    def cost_rows(self, hours: dict[int, float], from_hour: float = 0) -> list[tuple[int, float, float]]:
+        return cost_rows(hours, self.timeline, from_hour, self.caps, self.tz)
+
+    def cap_status(self, hours: dict[int, float], now: float) -> dict[str, Any] | None:
+        """How much of this year's price cap is used, or None without a cap."""
+        year = datetime.fromtimestamp(now, self.tz).year
+        if year not in self.caps:
+            return None
+        limit = self.caps[year][0]
+        used, reached = cap_usage(hours, limit, year, self.tz)
+        return {
+            "rest": round(max(0.0, limit - used), 3),
+            "verbraucht": used,
+            "kontingent": limit,
+            "erreicht_am": (
+                datetime.fromtimestamp(reached, self.tz).isoformat()
+                if reached is not None
+                else None
+            ),
+        }
+
+    def current_price(self, now: float, cap: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Price per kWh at this moment, or None without one."""
+        if (entry := entry_at(self.timeline, now)) is None:
+            return None
+        in_cap = cap is not None and cap["rest"] > 0
+        local = datetime.fromtimestamp(now, self.tz)
+        price = price_per_kwh(entry, local, self.caps[local.year][1] if in_cap else None)
+        return {
+            "price": round(price, 5),
+            "normalpreis": entry[1],
+            "nachtpreis": _value(entry, 2),
+            "sommerrabatt": _value(entry, 3),
+            "im_deckel": in_cap,
+            "valid_from": datetime.fromtimestamp(entry[0], self.tz).isoformat(),
+            "deckel": caps_as_dict(self.caps),
+        }

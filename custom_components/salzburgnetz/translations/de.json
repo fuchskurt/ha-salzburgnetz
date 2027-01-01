@@ -67,6 +67,8 @@
         "data": {
           "price": "Preis pro kWh inkl. USt",
           "price_night": "Nachtpreis pro kWh inkl. USt",
+          "summer_discount": "Sommerrabatt pro kWh inkl. USt",
+          "fixed_costs": "Fixkosten pro Jahr inkl. USt",
           "price_from": "Preis gültig ab",
           "price_entity": "Oder: Preissensor (pro kWh)",
           "cap_year": "Preisdeckel: Kalenderjahr",
@@ -78,7 +80,9 @@
           "price_reset": "Einschalten, wenn ein früherer Preis falsch war. Alle importierten Kosten werden gelöscht und mit dem Preis oben neu berechnet.",
           "price_entity": "Du kannst auch den aktuellen Strompreis eines anderen Zählpunkts wählen. Dann werden dessen Preis und Deckel übernommen, die kWh aber getrennt gezählt.",
           "price_night": "Nur für Tarife mit günstigerem Nachtpreis wie Strom Wärme 24. Er gilt von 22 bis 6 Uhr, der Preis oben ist dann der Tagespreis.",
-          "cap_discount": "Bei einem Tarif mit Nachtpreis der Unterschied zum Tagespreis. Im Deckel kosten Tag und Nacht gleich viel."
+          "cap_discount": "Bei einem Tarif mit Nachtpreis der Unterschied zum Tagespreis. Im Deckel kosten Tag und Nacht gleich viel.",
+          "summer_discount": "Die Netznutzung ist von April bis September zwischen 10 und 16 Uhr günstiger. Trag ein, um wie viel. Das ist der Unterschied zwischen den zwei Netzpreisen auf deiner Rechnung.",
+          "fixed_costs": "Kosten, die nicht vom Verbrauch abhängen: Grundentgelt, Netzpauschale, Messentgelt und Ähnliches. Sie werden gleichmäßig übers Jahr verteilt und stecken nicht im Preissensor."
         }
       }
     },
@@ -88,7 +92,8 @@
       "cap_incomplete": "Für einen Preisdeckel brauchst du die kWh und den Rabatt.",
       "discount_too_high": "Der Rabatt kann nicht höher als der Preis sein.",
       "reset_needs_date": "Zum Neuberechnen braucht es einen Preis mit Startdatum: Tippe einen Preis ein oder wähle einen Sensor mit dem Attribut valid_from.",
-      "night_needs_price": "Gib auch den Tagespreis ein."
+      "night_needs_price": "Gib auch den Tagespreis ein.",
+      "price_missing": "Gib auch einen Preis ein oder wähle einen Preissensor."
     }
   }
 }

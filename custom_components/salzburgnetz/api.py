@@ -1,24 +1,18 @@
-"""Client and parser for the Salzburg Netz service portal API."""
+"""Client for the Salzburg Netz service portal API."""
 
 from __future__ import annotations
 
-from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 import json
 import logging
-import math
 import re
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from .const import API_BASE, MAX_BLOCK_HOURS, MIN_BLOCK_HOURS, OBIS_CONSUMPTION, OBIS_FEED_IN
+from .const import API_BASE, MAX_BLOCK_HOURS, MIN_BLOCK_HOURS
 
 _LOGGER = logging.getLogger(__name__)
-
-LOCAL_TZ = ZoneInfo("Europe/Vienna")
-
 
 class SalzburgNetzError(Exception):
     """Generic API error."""
@@ -107,119 +101,3 @@ def _retry_after(headers: Any) -> timedelta:
                 hours = float(match.group().replace(",", "."))
                 return timedelta(hours=max(MIN_BLOCK_HOURS, min(hours, MAX_BLOCK_HOURS)))
     return timedelta(hours=MAX_BLOCK_HOURS)
-
-
-def _rows(payload: Any) -> list[dict[str, Any]]:
-    """Find the list of row dicts, whether top level or wrapped in an object."""
-    if isinstance(payload, list):
-        if payload and all(isinstance(r, dict) for r in payload):
-            return payload
-        for item in payload:
-            if found := _rows(item):
-                return found
-        return []
-    if isinstance(payload, dict):
-        for value in payload.values():
-            if isinstance(value, (list, dict)) and (found := _rows(value)):
-                return found
-    return []
-
-
-def _get(row: dict[str, Any], *names: str) -> Any:
-    lowered = {k.lower(): v for k, v in row.items()}
-    for name in names:
-        if (value := lowered.get(name.lower())) not in (None, ""):
-            return value
-    return None
-
-
-def _to_float(value: Any) -> float | None:
-    if isinstance(value, (int, float)):
-        return float(value)
-    try:
-        return float(str(value).strip().replace(".", "").replace(",", "."))
-    except ValueError:
-        return None
-
-
-def _parse_number(value: Any) -> float | None:
-    """'0,013' -> 0.013; '1.234,5' -> 1234.5; plain numbers pass through."""
-    if isinstance(value, str) and "," not in value:
-        try:
-            return float(value.strip())
-        except ValueError:
-            return None
-    return _to_float(value)
-
-
-def _parse_offset(value: Any) -> timezone | None:
-    """'+1', '+01:00', '2' -> fixed UTC offset."""
-    if value is None:
-        return None
-    match = re.fullmatch(r"\s*([+-]?)(\d{1,2})(?::?(\d{2}))?\s*", str(value))
-    if not match:
-        return None
-    sign = -1 if match.group(1) == "-" else 1
-    delta = timedelta(hours=int(match.group(2)), minutes=int(match.group(3) or 0))
-    return timezone(sign * delta)
-
-
-def _parse_start(
-    row: dict[str, Any], kind: str, seen: set[tuple[str, str, str]]
-) -> datetime | None:
-    """Start of the quarter hour as an aware UTC datetime."""
-    day = _get(row, "Datum", "Date")
-    time = _get(row, "Uhrzeit", "Zeit", "Time")
-    if not day or not time:
-        return None
-    day, time = str(day).strip(), str(time).strip()
-    try:
-        if "-" in day:
-            naive_day = datetime.strptime(day[:10], "%Y-%m-%d")
-        else:
-            naive_day = datetime.strptime(day, "%d.%m.%Y")
-        parts = [int(p) for p in time.split(":")]
-    except ValueError:
-        return None
-    naive = naive_day + timedelta(hours=parts[0], minutes=parts[1] if len(parts) > 1 else 0)
-    if (offset := _parse_offset(_get(row, "UTC"))) is not None:
-        local = naive.replace(tzinfo=offset)
-    else:
-        # No offset given: the repeated hour when summer time ends comes twice.
-        key = (kind, day, time)
-        local = naive.replace(tzinfo=LOCAL_TZ, fold=1 if key in seen else 0)
-        seen.add(key)
-    return local.astimezone(timezone.utc)
-
-
-def parse_profile(payload: Any) -> dict[str, dict[int, float]]:
-    """Sum the 15-minute kWh values into hours.
-
-    Returns {"consumption": {hour_start_epoch: kWh}, "feed_in": {...}}.
-    """
-    result: dict[str, dict[int, float]] = {
-        "consumption": defaultdict(float),
-        "feed_in": defaultdict(float),
-    }
-    seen: set[tuple[str, str, str]] = set()
-    for row in _rows(payload):
-        obis = str(_get(row, "OBIS") or OBIS_CONSUMPTION)
-        if obis.startswith(OBIS_CONSUMPTION):
-            kind = "consumption"
-        elif obis.startswith(OBIS_FEED_IN):
-            kind = "feed_in"
-        else:
-            continue
-        value = _parse_number(_get(row, "Wert", "Value"))
-        try:
-            start = _parse_start(row, kind, seen)
-        except (ValueError, OverflowError):
-            start = None  # impossible date or offset: skip this row only
-        if value is None or not math.isfinite(value) or start is None:
-            continue
-        unit = str(_get(row, "Einheit", "Unit") or "kWh").strip().lower()
-        if unit == "wh":
-            value /= 1000
-        hour = start.replace(minute=0, second=0, microsecond=0)
-        result[kind][int(hour.timestamp())] += value
-    return {kind: {h: round(v, 6) for h, v in hours.items()} for kind, hours in result.items()}

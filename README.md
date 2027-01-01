@@ -44,7 +44,7 @@ Add the integration again for each metering point, for example one for a boiler 
 
 1. Settings → Dashboards → **Energy** (or the Energy dashboard → ⋮ → Energy configuration).
 2. Under **Electricity grid** → **Add consumption** → choose **St. Gilgen consumption**. It is listed among the statistics, not as a normal sensor.
-3. Optional: costs. Because the data is imported a day late, Home Assistant doesn't accept a price sensor or a fixed price here. Instead, let this integration import the costs (next section) and choose **Use a statistic tracking the total costs** → **St. Gilgen cost**. Don't choose the sensor *Current electricity price* there: it is a price per kWh, not the costs. The cost statistic appears once you have entered a price.
+3. Optional: costs. Because the data is imported a day late, Home Assistant doesn't accept a price sensor or a fixed price here. Instead, let this integration import the costs (next section) and choose **Use a statistic tracking the total costs** → **St. Gilgen cost**. Don't choose the sensor *Current electricity price* there: it is a price per kWh, not the costs. You can choose the cost statistic as soon as you have entered a price.
 4. **Save**. Yesterday and earlier show up right away. Today stays empty until tomorrow after 11:40.
 
 ## Costs (optional)
@@ -57,6 +57,10 @@ The integration can also import the cost of every hour:
 4. A statistic **… cost** (in your Home Assistant currency) appears. Add it in the Energy configuration as described above.
 
 If your tariff has a cheaper night price (Strom Wärme 24), also enter the **night price**. It applies from 22:00 to 06:00, and the first price is then the day price. Enter the cap's discount compared to the day price: within the cap, day and night cost the same.
+
+Two more optional fields bring the costs closer to your bill:
+- **Summer discount per kWh:** the grid fee is cheaper from April to September between 10:00 and 16:00. Enter the difference.
+- **Fixed costs per year:** base fee, flat grid fee, metering and so on. They are spread evenly over all hours for which there is data, and aren't part of the current price.
 
 When your price changes, enter the new price with its new start date. Hours before that date keep the old price. To correct a wrong start date, enter the same price with the right date. If an earlier price itself was wrong, turn on **Forget earlier prices and recalculate all costs**. If you remove the price, costs already imported stay and no new ones are added.
 
@@ -93,4 +97,5 @@ You can also change the key or the customer number at any time: Salzburg Netz �
 - Removing the integration also deletes its statistics.
 - If you also feed electricity into the grid (OBIS 1-1:2.9.0), a second statistic **… feed-in** appears. You can add it under *Return to grid*.
 - The daily limit applies to your Salzburg Netz account. If another program uses the same API, it shares that limit. That's why this integration runs at 11:40 and makes only 1–2 requests a day.
+- If something doesn't work: Salzburg Netz → ⋮ → **Download diagnostics**. The file contains no key, customer number or metering point.
 - Based on [wood29/ha-salzburgnetz](https://github.com/wood29/ha-salzburgnetz).

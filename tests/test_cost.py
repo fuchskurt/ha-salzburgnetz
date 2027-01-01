@@ -1,4 +1,4 @@
-import custom_components.salzburgnetz.sync  # noqa
+import custom_components.salzburgnetz.coordinator  # noqa: F401
 from datetime import datetime
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -20,7 +20,7 @@ async def test_cost_import(recorder_mock, enable_custom_integrations, hass, hass
         "data": {"hours": {"consumption": hours}, "state": {"last_sync": today.isoformat()}}}
     hass.states.async_set("sensor.price", "0.4176", {"valid_from": "2026-09-01", "unit_of_measurement": "EUR/kWh"})
     calls = []
-    with patch("custom_components.salzburgnetz.sync.async_add_external_statistics", side_effect=lambda h, m, r: calls.append((m, r))):
+    with patch("custom_components.salzburgnetz.statistics.async_add_external_statistics", side_effect=lambda h, m, r: calls.append((m, r))):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done(wait_background_tasks=True)
         cost = [c for c in calls if c[0]["statistic_id"] == "salzburgnetz:cost_2197186"]

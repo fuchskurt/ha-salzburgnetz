@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import date, datetime, timedelta
+import json
 from unittest.mock import patch
 
 import pytest
@@ -14,15 +15,21 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
 )
 
 from custom_components.salzburgnetz.api import (
-    LOCAL_TZ,
     SalzburgNetzApi,
     SalzburgNetzAuthError,
     SalzburgNetzError,
     SalzburgNetzHttpError,
     SalzburgNetzRateLimited,
 )
+from custom_components.salzburgnetz.const import LOCAL_TZ
+from custom_components.salzburgnetz.diagnostics import (
+    async_get_config_entry_diagnostics,
+)
 from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.statistics import statistics_during_period
+from homeassistant.components.recorder.statistics import (
+    async_list_statistic_ids,
+    statistics_during_period,
+)
 from homeassistant.util import dt as dt_util
 
 ZP = "AT0040000000000000000000002197186"
@@ -97,7 +104,7 @@ def api(freezer):
 @pytest.fixture
 def no_statistics():
     """Skip writing statistics, for tests that only look at the sync itself."""
-    with patch("custom_components.salzburgnetz.sync.async_add_external_statistics"):
+    with patch("custom_components.salzburgnetz.statistics.async_add_external_statistics"):
         yield
 
 
@@ -145,9 +152,8 @@ async def days(hass, freezer, first, last, failing=()):
 
 def missing(entry, until):
     """Days without 24 (23, 25) hours, from the start of the history."""
-    sync = entry.runtime_data
-    sync.state.pop("gap_tries", None)
-    return sync._missing_days(sync.history_from(), until)
+    history = entry.runtime_data.history
+    return history.missing_days(history.history_from(), until, {})
 
 
 async def stored(hass, stat_id):
@@ -202,7 +208,7 @@ async def test_real_gap_is_not_requested_forever(recorder_mock, hass, freezer, e
     await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 25))
     assert sum(s <= hole <= e for _, s, e in api.requests) <= 4
     # One empty answer doesn't end the history.
-    assert entry.runtime_data.history_from() < date(2023, 4, 1)
+    assert entry.runtime_data.history.history_from() < date(2023, 4, 1)
     assert entry.runtime_data.state["backfill_done"]
 
 
@@ -219,7 +225,7 @@ async def test_meter_younger_than_three_years(recorder_mock, hass, freezer, entr
     api.first_day = date(2026, 1, 15)
     await start(hass, freezer)
     await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 20))
-    assert entry.runtime_data.history_from() == api.first_day
+    assert entry.runtime_data.history.history_from() == api.first_day
     assert entry.runtime_data.state["backfill_done"]
     assert len(api.on(date(2026, 3, 20))) == 1
 
@@ -273,7 +279,7 @@ async def test_reload_and_removal_during_a_request(
     assert len(api.requests) == 1
     old = entry.runtime_data
     assert await hass.config_entries.async_reload(entry.entry_id)
-    assert not old._running and entry.runtime_data is not old
+    assert not old.syncing and entry.runtime_data is not old
 
     when += timedelta(minutes=2)
     freezer.move_to(when)
@@ -297,7 +303,7 @@ async def test_statistics_are_restored(recorder_mock, hass, freezer, entry, api)
     await hass.async_block_till_done(wait_background_tasks=True)
     assert await stored(hass, CONSUMPTION) == before
     # Nothing to do: nothing is written.
-    with patch("custom_components.salzburgnetz.sync.async_add_external_statistics") as write:
+    with patch("custom_components.salzburgnetz.statistics.async_add_external_statistics") as write:
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done(wait_background_tasks=True)
     assert not write.called
@@ -560,7 +566,7 @@ async def test_night_price_in_dialog(recorder_mock, hass, freezer, entry, api):
     assert costs[-1] == pytest.approx(14 * 24 * 0.3 + 14 * (16 * 0.3 + 8 * 0.2))
 
     # A plain restart changes nothing.
-    with patch("custom_components.salzburgnetz.sync.async_add_external_statistics") as write:
+    with patch("custom_components.salzburgnetz.statistics.async_add_external_statistics") as write:
         assert await hass.config_entries.async_reload(entry.entry_id)
         await hass.async_block_till_done(wait_background_tasks=True)
     assert not write.called
@@ -596,3 +602,71 @@ async def test_refused_request_is_repeated_soon(recorder_mock, hass, freezer, en
         for minute in (40, 55):
             await go(hass, freezer, datetime(2026, 3, 2, hour, minute, tzinfo=LOCAL_TZ))
     assert len(api.on(day)) == 4
+
+
+async def test_newest_result_wins(recorder_mock, hass, freezer, entry, api):
+    """Overlapping work in threads: sensors, file and costs show the last state."""
+    await start(hass, freezer)
+    await options(hass, entry, price=20, price_from="2026-02-01")
+    coordinator = entry.runtime_data
+    for cents in range(21, 41):
+        hass.states.async_set("sensor.price", str(cents / 100), {"valid_from": "2026-02-01"})
+        changed = coordinator.pricing.update_from(hass.states.get("sensor.price"))
+        hass.async_create_task(coordinator._async_price_changed(changed))
+        await asyncio.sleep(0)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert float(hass.states.get("sensor.zuhause_current_electricity_price").state) == 0.4
+    assert (await coordinator._store.async_load())["prices"][-1][1] == 0.4
+    assert (await stored(hass, COST))[-1] == pytest.approx(28 * 24 * 0.4)
+
+
+async def test_diagnostics_hide_personal_data(recorder_mock, hass, freezer, entry, api):
+    await start(hass, freezer)
+    result = json.dumps(await async_get_config_entry_diagnostics(hass, entry), default=str)
+    assert '"consumption": 2136' in result
+    for secret in (ZP, entry.data["api_key"], entry.data["gpnr"]):
+        assert secret not in result
+
+
+async def test_fixed_costs_and_summer_discount_in_dialog(
+    recorder_mock, hass, freezer, entry, api
+):
+    form = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        form["flow_id"], {"cap_year": 2026, "fixed_costs": 100}
+    )
+    assert result["errors"] == {"price": "price_missing"}
+
+    await start(hass, freezer)
+    price = {"price": 30, "price_from": "2026-02-01"}
+    await options(hass, entry, **price)
+    await options(hass, entry, **price, fixed_costs=87.6, summer_discount=1.5)
+    costs = await stored(hass, COST)
+    assert costs[-1] == pytest.approx(28 * 24 * (0.3 + 0.01))
+    sensor = "sensor.zuhause_current_electricity_price"
+    assert float(hass.states.get(sensor).state) == 0.3
+    await go(hass, freezer, datetime(2026, 4, 1, 10, 0, tzinfo=LOCAL_TZ))
+    assert float(hass.states.get(sensor).state) == 0.285
+
+    # Together with a price sensor.
+    hass.states.async_set("sensor.price", "0.2", {"valid_from": "2026-02-01"})
+    await options(hass, entry, price_entity="sensor.price", fixed_costs=87.6)
+    assert (await stored(hass, COST))[28 * 24 - 1] == pytest.approx(28 * 24 * (0.2 + 0.01))
+
+
+async def test_cost_can_be_chosen_before_the_first_costs(
+    recorder_mock, hass, freezer, entry, api
+):
+    """The price starts today, its first hours arrive tomorrow."""
+    await start(hass, freezer)
+    assert COST not in await statistic_ids(hass)
+    await options(hass, entry, price=30, price_from="2026-03-01")
+    assert COST in await statistic_ids(hass)
+    assert await stored(hass, COST) == []
+    await days(hass, freezer, date(2026, 3, 2), date(2026, 3, 2))
+    assert (await stored(hass, COST))[-1] == pytest.approx(24 * 0.3)
+
+
+async def statistic_ids(hass):
+    await async_wait_recording_done(hass)
+    return {s["statistic_id"] for s in await async_list_statistic_ids(hass)}

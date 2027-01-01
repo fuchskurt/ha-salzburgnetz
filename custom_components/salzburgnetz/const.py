@@ -1,6 +1,15 @@
 """Constants for the Salzburg Netz smart meter integration."""
 
+from zoneinfo import ZoneInfo
+
 DOMAIN = "salzburgnetz"
+LOCAL_TZ = ZoneInfo("Europe/Vienna")
+
+# What is imported, and the name of its statistic.
+CONSUMPTION = "consumption"
+FEED_IN = "feed_in"
+COST = "cost"
+KINDS = {CONSUMPTION: "consumption", FEED_IN: "feed-in"}
 
 API_BASE = "https://api.salzburgnetz.at/api/v1"
 
@@ -15,6 +24,10 @@ CONF_PRICE = "price"
 CONF_PRICE_FROM = "price_from"
 # Optional: cheaper price at night, for tariffs such as Strom Wärme 24.
 CONF_PRICE_NIGHT = "price_night"
+# Optional: cheaper grid fee on summer days (cents per kWh, gross).
+CONF_SUMMER_DISCOUNT = "summer_discount"
+# Optional: costs per year that don't depend on consumption (gross).
+CONF_FIXED_COSTS = "fixed_costs"
 # Time at which the user last asked to forget all earlier prices.
 CONF_PRICE_RESET = "price_reset"
 # Optional: the first kWh of a calendar year are cheaper. Options keep every
@@ -23,6 +36,7 @@ CONF_CAPS = "caps"
 # Attribute of our own price sensor: the price without the cap's discount.
 ATTR_BASE_PRICE = "normalpreis"
 ATTR_NIGHT_PRICE = "nachtpreis"
+ATTR_SUMMER_DISCOUNT = "sommerrabatt"
 CONF_CAP_YEAR = "cap_year"
 CONF_CAP_KWH = "cap_kwh"
 CONF_CAP_DISCOUNT = "cap_discount"
@@ -52,7 +66,8 @@ MIN_BLOCK_HOURS = 1
 # Data normally arrives a day late; older than this is worth a hint in the status.
 STALE_DAYS = 4
 
+# Highest believable price per kWh; more means a wrong unit.
+MAX_PRICE = 5
+
 OBIS_CONSUMPTION = "1-1:1.9.0"
 OBIS_FEED_IN = "1-1:2.9.0"
-
-SIGNAL_UPDATED = f"{DOMAIN}_updated_{{}}"

@@ -32,23 +32,25 @@ from homeassistant.helpers.selector import (
 )
 from homeassistant.util import dt as dt_util
 
-from .api import LOCAL_TZ
-from .cost import caps_as_dict, valid_from_timestamp
 from .const import (
     CONF_API_KEY,
     CONF_CAP_DISCOUNT,
     CONF_CAP_KWH,
     CONF_CAP_YEAR,
     CONF_CAPS,
+    CONF_FIXED_COSTS,
     CONF_GPNR,
     CONF_PRICE,
     CONF_PRICE_ENTITY,
     CONF_PRICE_FROM,
     CONF_PRICE_NIGHT,
     CONF_PRICE_RESET,
+    CONF_SUMMER_DISCOUNT,
     CONF_ZP,
     DOMAIN,
+    LOCAL_TZ,
 )
+from .tariff import caps_as_dict, valid_from_timestamp
 
 CONF_NAME = "name"
 DEFAULT_NAME = "Salzburg Netz"
@@ -185,7 +187,7 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
     ) -> ConfigFlowResult:
         options = self.config_entry.options
         active_caps = (
-            caps_as_dict(self.config_entry.runtime_data.caps)
+            caps_as_dict(self.config_entry.runtime_data.pricing.caps)
             if self.config_entry.state is ConfigEntryState.LOADED
             else dict(options.get(CONF_CAPS, {}))
         )
@@ -205,6 +207,12 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
                 errors["base"] = "price_twice"
             elif price is None and user_input.get(CONF_PRICE_NIGHT) is not None:
                 errors[CONF_PRICE_NIGHT] = "night_needs_price"
+            elif (
+                price is None
+                and not user_input.get(CONF_PRICE_ENTITY)
+                and (user_input.get(CONF_SUMMER_DISCOUNT) or user_input.get(CONF_FIXED_COSTS))
+            ):
+                errors[CONF_PRICE] = "price_missing"
             elif price is not None and not user_input.get(CONF_PRICE_FROM):
                 errors[CONF_PRICE_FROM] = "price_from_missing"
             elif user_input.get(CONF_PRICE_RESET) and not self._price_has_date(user_input):
@@ -232,6 +240,9 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
                     data[CONF_PRICE_FROM] = user_input[CONF_PRICE_FROM]
                     if (night := user_input.get(CONF_PRICE_NIGHT)) is not None:
                         data[CONF_PRICE_NIGHT] = night
+                for key in (CONF_SUMMER_DISCOUNT, CONF_FIXED_COSTS):
+                    if value := user_input.get(key):
+                        data[key] = value
                 if user_input.get(CONF_PRICE_RESET):
                     data[CONF_PRICE_RESET] = dt_util.utcnow().isoformat()
                 elif reset := options.get(CONF_PRICE_RESET):
@@ -243,6 +254,8 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
             suggested = {
                 CONF_PRICE: options.get(CONF_PRICE),
                 CONF_PRICE_NIGHT: options.get(CONF_PRICE_NIGHT),
+                CONF_SUMMER_DISCOUNT: options.get(CONF_SUMMER_DISCOUNT),
+                CONF_FIXED_COSTS: options.get(CONF_FIXED_COSTS),
                 CONF_PRICE_FROM: options.get(CONF_PRICE_FROM) or f"{year}-01-01",
                 CONF_PRICE_ENTITY: options.get(CONF_PRICE_ENTITY) or None,
                 CONF_CAP_YEAR: year,
@@ -254,6 +267,10 @@ class SalzburgNetzOptionsFlow(OptionsFlowWithReload):
             {
                 vol.Optional(CONF_PRICE): _number(500, 0.001, "ct/kWh"),
                 vol.Optional(CONF_PRICE_NIGHT): _number(500, 0.001, "ct/kWh"),
+                vol.Optional(CONF_SUMMER_DISCOUNT): _number(500, 0.001, "ct/kWh"),
+                vol.Optional(CONF_FIXED_COSTS): _number(
+                    100000, 0.01, self.hass.config.currency
+                ),
                 vol.Optional(CONF_PRICE_FROM): DateSelector(),
                 vol.Optional(CONF_PRICE_ENTITY): EntitySelector(
                     EntitySelectorConfig(domain="sensor", exclude_entities=own_entities)
